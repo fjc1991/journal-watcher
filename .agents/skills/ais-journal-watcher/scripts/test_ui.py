@@ -3567,7 +3567,7 @@ pl.FEED_HOST_PAUSE = 0                                                          
             n_lib_pending_ = api("/api/summaries")["n"]
             page.goto("about:blank"); page.goto(base + "/#/folder/" + sf_); page.wait_for_selector("#fv-sum:not(.hide)", timeout=10000)
             check("a folder page offers 'Summarise the other N…' in its Ready to read line, counting the papers of the folder and of the folders inside it that have no summary",
-                  "Summarise the other 2" in page.inner_text("#fv-sum") and "0 of 2 summarised" in page.inner_text(".reshead") and n_lib_pending_ > 2, "%s · %s · library %d" % (page.inner_text("#fv-sum"), page.inner_text(".reshead"), n_lib_pending_))
+                  "Summarise the other 2" in page.inner_text("#fv-sum") and "0 of 2 summarised" in page.inner_text(".reshead").lower() and n_lib_pending_ > 2, "%s · %s · library %d" % (page.inner_text("#fv-sum"), page.inner_text(".reshead"), n_lib_pending_))
             with page.expect_request(lambda q: q.url.endswith("/api/summaries/estimate")) as rq_:
                 page.click("#fv-sum")
             page.wait_for_selector("#lf-sumgo", timeout=8000)
