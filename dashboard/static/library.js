@@ -177,18 +177,21 @@ function top(el, opts) {
 // GET /api/summaries for the exact list, the provider and model, and what it may cost and on what that guess rests; nothing is spent until "Write the summaries".
 // The job runs in the background (the AI activity tray shows it and can cancel it); the button follows it through the cheap ?status=1, and the Library is read
 // again when it ends.
-// The same box serves a folder page ("Summarise the other N…" in its Ready to read line: the folder's papers and those of the folders inside it) and the papers you
+// The same box serves a folder page ("Summarise N papers…" in its Ready to read line: the folder's papers and those of the folders inside it) and the papers you
 // ticked (the selection bar): SUM_SCOPE is then {files, where}, and the estimate and the job cover those papers only.
-let SUM = null, SUM_ST = {}, SUM_OPEN = false, sumTimer = 0, SUM_WATCHED = false, SUM_SEEN = null, SUM_DONE = null, SUM_SCOPE = null;
+let SUM = null, SUM_ST = {}, SUM_OPEN = false, sumTimer = 0, SUM_WATCHED = false, SUM_SEEN = null, SUM_DONE = null, SUM_SCOPE = null, SUM_PAGE = "";
+const onFolderPage = () => !!$("#libview:not(.hide) #fv-body");
+const sumPage = () => onFolderPage() ? "folder:" + FV.id : "library";      // (an open box shows only on the page it was opened on: elsewhere its papers are not the ones on screen)
+function sumClose() { SUM_OPEN = false; SUM_SCOPE = null; }
 const usd = c => exactCost(c, "unknown");
 const needsSum = r => !!(r && r.file && !r.summary && r.journal !== "Books" && !r.book);      // (as summaries.pending: a downloaded paper, not a book, no summary beside it)
 const sumCount = () => lib().filter(needsSum).length;
-function fvSumPaint() {                                          // a folder page's "Summarise the other N…"
+function fvSumPaint() {                                          // a folder page's "Summarise N papers…" (those of it without a summary)
   const b = $("#fv-sum"); if (!b) return;
   const st = SUM_ST, n = fvPending().length;
   b.classList.toggle("hide", !n && !st.running);
   b.disabled = !!st.running;
-  b.innerHTML = st.running ? `${ico("sum", "sm")} Writing summaries… ${st.done} of ${st.total}` : `${ico("sum", "sm")} Summarise the other ${n}…`;
+  b.innerHTML = st.running ? `${ico("sum", "sm")} Writing summaries… ${st.done} of ${st.total}` : `${ico("sum", "sm")} Summarise ${n} paper${n === 1 ? "" : "s"}…`;
 }
 const fvPending = () => FV.id && $("#fv-sum") ? lib().filter(r => needsSum(r) && inFolder(r, FV.id)).map(r => r.file) : [];
 function sumPaint() {
@@ -220,6 +223,7 @@ const basisText = e => e.basis === "history" ? `from your ${e.calls} earlier sum
   : "this model has no price in Settings → AI, and there are too few earlier summaries with it to go by";
 function sumBox() {
   const box = $("#lf-sumbox"); if (!box) return;
+  if (SUM_OPEN && SUM_PAGE !== sumPage()) sumClose();
   const e = SUM || {n: 0}, st = SUM_ST;
   let html;
   if (st.running) html = `<p><b>Writing summaries: ${st.done} of ${st.total}.</b> ${st.made} written so far${st.failed.length ? `, ${st.failed.length} failed` : ""}. The AI activity tray shows it and can cancel it.</p>`;
@@ -236,12 +240,12 @@ function sumBox() {
   box.innerHTML = html; box.classList.remove("hide");
   const go = $("#lf-sumgo", box), no = $("#lf-sumno", box), ok = $("#lf-sumok", box);
   if (go) go.onclick = async () => { if (!(await budgetOk(e.cost, e.basis === "prices" ? e.cost_high : null, e.cost_low))) return; go.disabled = true; try { const r = await api("/api/summaries", {files: e.files}); SUM_ST = r.status || {}; SUM_OPEN = false; SUM_WATCHED = true; toast(`Writing ${e.n} summar${e.n === 1 ? "y" : "ies"} in the background.`); sumPaint(); sumPoll(); } catch (er) { go.disabled = false; notifyError(er); } };
-  if (no) no.onclick = () => { SUM_OPEN = false; SUM_SCOPE = null; sumBox(); };
+  if (no) no.onclick = () => { sumClose(); sumBox(); };
   if (ok) ok.onclick = () => { SUM_SEEN = st.ended; sumBox(); };
   if (st.ended && SUM_WATCHED && SUM_DONE !== st.ended) { SUM_DONE = st.ended; ctx.reload().then(() => { if (ctx.rerender) ctx.rerender(); else results(TOP && TOP.opts); }).catch(() => {}); }      // the new summaries: green "Ready to read" bars
 }
 async function sumOpen(scope) {                                  // scope: {files, where} (a folder's papers, or those you ticked); none: the whole library
-  SUM_SCOPE = scope || null; SUM_OPEN = true; await sumRefresh();
+  SUM_SCOPE = scope || null; SUM_OPEN = true; SUM_PAGE = sumPage(); await sumRefresh();
   if (SUM && !SUM.n) { SUM_OPEN = false; SUM_SCOPE = null; sumBox(); toast(scope ? "These papers all have a summary." : "Every downloaded paper has a summary."); return; }
   const box = $("#lf-sumbox"); if (box && box.scrollIntoView) box.scrollIntoView({block: "nearest"});
 }
@@ -656,7 +660,8 @@ async function deleteItems(files) {      // delete papers or books for good, aft
 const SEL_SUM = () => [...SEL].filter(f => needsSum(lib()[byFile(f)]));      // the ticked papers that have no summary
 function actionbar() {
   const bar = $("#lib-actionbar"); if (!bar) return;
-  for (const f of [...SEL]) if (byFile(f) < 0) SEL.delete(f);
+  for (const f of [...SEL]) if (byFile(f) < 0 || (onFolderPage() && !inFolder(lib()[byFile(f)], FV.id))) SEL.delete(f);      // (a folder page acts on its own papers only, never on ones ticked elsewhere)
+  if (SUM_OPEN && SUM_SCOPE && SUM_SCOPE.sel && SUM_SCOPE.sel !== [...SEL].sort().join("\n")) { sumClose(); sumBox(); }
   bar.classList.toggle("hide", !SEL.size);
   if (!SEL.size) return;
   bar.innerHTML = `<b>${SEL.size} selected</b><span class="menuwrap"><button class="btn small" id="ab-fold">📁 Add to folder ▾</button></span>
@@ -664,13 +669,14 @@ function actionbar() {
   $("#ab-kind").onclick = () => setKind([...SEL]);
   $("#ab-read").onclick = () => readMany([...SEL].filter(f => { const r = lib()[byFile(f)]; return r && !r.book; }), refreshList);
   $("#ab-del").onclick = () => deleteItems([...SEL]);
-  const sb = $("#ab-sum"); if (sb) sb.onclick = () => sumOpen({files: SEL_SUM(), where: "of those you selected"});
+  const sb = $("#ab-sum"); if (sb) sb.onclick = () => sumOpen({files: SEL_SUM(), where: "of those you selected", sel: [...SEL].sort().join("\n")});
   $("#ab-clear").onclick = () => { SEL.clear(); $$(".rsel").forEach(c => c.checked = false); actionbar(); };
   $("#ab-fold").onclick = e => { e.stopPropagation(); folderPop(e.currentTarget, [...SEL], true); };
   $("#ab-exp").onclick = e => { e.stopPropagation(); exportMenu($("#ab-expmenu"), {files: [...SEL]}); };
 }
 
-const refreshList = async () => { await ctx.reload(); results(TOP && TOP.opts); };       // after details were saved: the list shows them
+const redrawList = () => onFolderPage() ? folderView(FV.box, FV.id) : results(TOP && TOP.opts);      // the list on screen: a folder page's, or the Library's
+const refreshList = async () => { await ctx.reload(); redrawList(); };       // after details were saved: the list shows them
 
 // ---------------------------------------------------------------- what kind of work papers are: a journal article, a preprint, a conference paper, or other (kinds.py)
 function setKind(files) {
@@ -689,7 +695,7 @@ function setKind(files) {
   d.addEventListener("change", () => { $("#kd-go", d).disabled = !pick(); $("#kd-lab-w", d).classList.toggle("hide", pick() !== "other"); });
   $("#kd-no", d).onclick = () => d.close();
   $("#kd-go", d).onclick = async () => {
-    try { const r = await api("/api/library/kind", {files, kind: pick(), label: pick() === "other" ? $("#kd-lab", d).value : ""}); d.close(); toast(`Type saved for ${r.changed} paper${r.changed === 1 ? "" : "s"}.`); await ctx.reload(); results(TOP && TOP.opts); }
+    try { const r = await api("/api/library/kind", {files, kind: pick(), label: pick() === "other" ? $("#kd-lab", d).value : ""}); d.close(); toast(`Type saved for ${r.changed} paper${r.changed === 1 ? "" : "s"}.`); await ctx.reload(); redrawList(); }
     catch (er) { notifyError(er); }
   };
   d.addEventListener("close", () => d.remove(), {once: true});
@@ -718,7 +724,7 @@ function folderPop(anchor, target, bulk) {
   const r = anchor.getBoundingClientRect(); pop.style.left = Math.min(r.left, innerWidth - 260) + "px"; pop.style.top = (bulk ? Math.max(8, r.top - pop.offsetHeight - 6) : r.bottom + 4) + "px";
   pop.onclick = e => e.stopPropagation();
   pop.onchange = async e => { const f = e.target.dataset.f; if (!f) return;
-    await folderOp({action: e.target.checked ? "add" : "remove", id: f, files}); draw(); };
+    await folderOp({action: e.target.checked ? "add" : "remove", id: f, files}); draw(); if (onFolderPage()) folderView(FV.box, FV.id); };
   pop.querySelector(".fnew input").onkeydown = async e => { if (e.key === "Enter" && e.target.value.trim()) { try { await folderOp({action: "create", name: e.target.value.trim(), files}); pop.remove(); } catch (er) { /* toast shown */ } } };
 }
 // the line under a folder's name: how many papers it shows (its own and those of the folders inside it, each once)

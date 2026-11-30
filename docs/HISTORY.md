@@ -1266,7 +1266,7 @@ Skip is unchanged: the card says it is already in the Library, and nothing is wr
 
 **The change.**
 - `summaries.estimate(files)` counts and prices only the papers of that list that have no summary. `POST /api/summaries/estimate {files}` serves it; nothing is spent.
-- `library.js`: one box serves the Library, a folder and the ticked papers. `SUM_SCOPE` holds the files and the words for where they are ("in this folder and the folders inside it", "of those you selected"). The folder page gets the "Summarise the other N…" button in its Ready to read line, the box, and the selection bar (`#lib-actionbar`, whose actions now include "Summarise N…").
+- `library.js`: one box serves the Library, a folder and the ticked papers. `SUM_SCOPE` holds the files and the words for where they are ("in this folder and the folders inside it", "of those you selected"). The folder page gets the "Summarise N papers…" button in its Ready to read line, the box, and the selection bar (`#lib-actionbar`, whose actions now include "Summarise N…").
 
 **Tests.**
 - **Offline:** `t_summaries_job` checks an estimate for a list (a paper with a summary and a paper not in the library are not counted; the cost is that paper's).
@@ -1276,6 +1276,12 @@ Skip is unchanged: the card says it is already in the Library, and nothing is wr
   - Ticking one shows the bar with "Summarise 1…".
   - "Write the summaries" writes that paper's summary only, and the folder button then counts one fewer.
   - The Library's own button is about the whole library again.
+
+**Review.** Four reviewers checked the diff; two skeptics checked each finding, and four defects held up, all fixed:
+- **An open box followed you to other pages.** Opened on folder A and left open, it appeared on the Library or folder B, and "Write the summaries" there would have sent folder A's papers. A box now shows only on the page it was opened on, and a box about ticked papers closes when the ticks change.
+- **Ticks carried over to folder pages.** Ticks are kept across pages, so a folder page's new selection bar counted, and would have acted on, papers ticked elsewhere. On a folder page the selection is now only that folder's ticked papers.
+- **The wording.** "Summarise the other N…" read oddly when nothing was summarised yet. It is now "Summarise N papers…", as in the Library.
+- **Bar actions did not redraw a folder page.** Set type, Read details and Add to folder on a folder page redrew only the Library's list. They now redraw the folder page.
 
 ## 2. How it runs now (CLI agent)
 
