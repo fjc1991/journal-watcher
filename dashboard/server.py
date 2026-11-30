@@ -2148,6 +2148,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
             return self.send_json({"ok": True, "status": bookjob.status()})
+        if path == "/api/summaries/estimate":    # {files}: what "Summarise N papers…" would cost for these papers only (a folder's, or those you ticked); nothing is spent
+            if not summaries:
+                return self.send_json({"error": "AI features aren't installed"}, 501)
+            files = b.get("files")
+            if not isinstance(files, list):
+                return self.send_json({"error": "files must be a list"}, 400)
+            return self.send_json({**summaries.estimate([str(f) for f in files[:5000]]), "status": summaries.status()})
         if path == "/api/summaries":             # {files}: summarise these papers (the list the estimate showed; one already summarised meanwhile is skipped) in the background
             if not summaries:
                 return self.send_json({"error": "AI features aren't installed"}, 501)

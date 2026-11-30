@@ -73,8 +73,9 @@ def _history(provider, model):
     return len(costs), (sum(costs) / len(costs) if costs else None)
 
 
-def estimate():
-    """What "Summarise N papers…" would do, before anything is spent. basis says what the cost rests on:
+def estimate(files=None):
+    """What "Summarise N papers…" would do, before anything is spent; with `files` (a folder's papers, or those you ticked), only those of them that have no
+    summary. basis says what the cost rests on:
     "history"  the mean cost of your earlier summaries with this provider and model (at least HISTORY_MIN of them): the most reliable guess, since it includes how the
                provider counts a PDF (Claude reads its pages as images too) and how long the summaries come out;
     "prices"   the price table in Settings → AI and the size of each PDF file. The size of a file says only roughly how many pages it has, so this is a range:
@@ -82,6 +83,9 @@ def estimate():
     "unknown"  no price for this model and too few past summaries: cost is None.
     cost_low and cost_high are None unless the basis is "prices" with papers to do. history_min is how many earlier summaries make the basis "history"."""
     rows = pending()
+    if files is not None:
+        want = set(files)
+        rows = [r for r in rows if r["file"] in want]
     provider, model = ai.feature_model("summarize")
     calls, mean = _history(provider, model)
     low = high = None

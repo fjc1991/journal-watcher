@@ -2,6 +2,12 @@
 
 Release notes: `.github/workflows/release.yml` reads the bullets under the heading of the version being released (`## 1.2.0`) and shows them in the app's "Update available" dialog.
 
+## 1.4.4
+
+- **Summarise a folder's papers from the folder.** A folder page now has "Summarise the other N…" next to "Ready to read · 27 of 103 summarised by AI". It covers the papers of the folder and of the folders inside it that have no summary yet. As in the Library, you see the model and what it may cost before anything is spent, and the job runs in the background (the AI activity tray shows it and can cancel it).
+- **Summarise only the papers you tick.** Tick papers on a folder page or in the Library, and the bar that appears has "Summarise N…" for those without a summary, so you can try a few first.
+- **The selection bar on folder pages.** Ticking papers on a folder page did nothing visible; the bar (Add to folder, Export, Set type, Read details, Delete) now appears there too.
+
 ## 1.4.3
 
 - **Deleting a folder now asks what to do with its papers.** Delete the folder only (its papers stay in the Library), or the folder and its papers. A paper that is also in another folder is always kept. Before this, deleting a folder removed it from the app only, and its papers stayed in your data folder.

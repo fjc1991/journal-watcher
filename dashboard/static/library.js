@@ -177,12 +177,24 @@ function top(el, opts) {
 // GET /api/summaries for the exact list, the provider and model, and what it may cost and on what that guess rests; nothing is spent until "Write the summaries".
 // The job runs in the background (the AI activity tray shows it and can cancel it); the button follows it through the cheap ?status=1, and the Library is read
 // again when it ends.
-let SUM = null, SUM_ST = {}, SUM_OPEN = false, sumTimer = 0, SUM_WATCHED = false, SUM_SEEN = null, SUM_DONE = null;
+// The same box serves a folder page ("Summarise the other N…" in its Ready to read line: the folder's papers and those of the folders inside it) and the papers you
+// ticked (the selection bar): SUM_SCOPE is then {files, where}, and the estimate and the job cover those papers only.
+let SUM = null, SUM_ST = {}, SUM_OPEN = false, sumTimer = 0, SUM_WATCHED = false, SUM_SEEN = null, SUM_DONE = null, SUM_SCOPE = null;
 const usd = c => exactCost(c, "unknown");
-const sumCount = () => lib().filter(r => r.file && !r.summary && r.journal !== "Books" && !r.book).length;      // (as summaries.pending: a downloaded paper, not a book, no summary beside it)
+const needsSum = r => !!(r && r.file && !r.summary && r.journal !== "Books" && !r.book);      // (as summaries.pending: a downloaded paper, not a book, no summary beside it)
+const sumCount = () => lib().filter(needsSum).length;
+function fvSumPaint() {                                          // a folder page's "Summarise the other N…"
+  const b = $("#fv-sum"); if (!b) return;
+  const st = SUM_ST, n = fvPending().length;
+  b.classList.toggle("hide", !n && !st.running);
+  b.disabled = !!st.running;
+  b.innerHTML = st.running ? `${ico("sum", "sm")} Writing summaries… ${st.done} of ${st.total}` : `${ico("sum", "sm")} Summarise the other ${n}…`;
+}
+const fvPending = () => FV.id && $("#fv-sum") ? lib().filter(r => needsSum(r) && inFolder(r, FV.id)).map(r => r.file) : [];
 function sumPaint() {
-  const b = $("#lf-sum"); if (!b) return;
-  const st = SUM_ST, n = SUM && SUM.at_lib === lib() ? SUM.n : sumCount();     // the server's exact count while the list is the one it was counted for (it also checks each PDF is there)
+  fvSumPaint();
+  const b = $("#lf-sum"); if (!b) { sumBox(); return; }
+  const st = SUM_ST, n = SUM && SUM.at_lib === lib() && !SUM.scoped ? SUM.n : sumCount();     // the server's exact count while the list is the one it was counted for (it also checks each PDF is there)
   b.classList.toggle("hide", !n && !st.running);
   b.disabled = !!st.running;
   b.innerHTML = st.running ? `${ico("sum")} Writing summaries… ${st.done} of ${st.total}` : `${ico("sum")} Summarise ${n} paper${n === 1 ? "" : "s"}…`;
@@ -195,7 +207,10 @@ async function sumPoll() {                                       // the job's st
   sumPaint();
 }
 async function sumRefresh() {                                    // the exact list and the estimate (the button was pressed)
-  try { SUM = await api("/api/summaries"); SUM.at_lib = lib(); SUM_ST = SUM.status || {}; } catch (e) { notifyError(e); return; }
+  try {
+    SUM = SUM_SCOPE ? await api("/api/summaries/estimate", {files: SUM_SCOPE.files}) : await api("/api/summaries");
+    SUM.at_lib = lib(); SUM.scoped = !!SUM_SCOPE; SUM_ST = SUM.status || {};
+  } catch (e) { notifyError(e); return; }
   sumPaint();
 }
 // the cost as the box says it: a range while it rests on the sizes of the files (a file's size says only roughly how many pages it has), else one figure
@@ -208,7 +223,7 @@ function sumBox() {
   const e = SUM || {n: 0}, st = SUM_ST;
   let html;
   if (st.running) html = `<p><b>Writing summaries: ${st.done} of ${st.total}.</b> ${st.made} written so far${st.failed.length ? `, ${st.failed.length} failed` : ""}. The AI activity tray shows it and can cancel it.</p>`;
-  else if (SUM_OPEN && e.n) html = `<p><b>${e.n} paper${e.n === 1 ? "" : "s"} in your library ${e.n === 1 ? "has" : "have"} no summary yet.</b> Books are left out.</p>
+  else if (SUM_OPEN && e.n) html = `<p><b>${e.n} paper${e.n === 1 ? "" : "s"} ${SUM_SCOPE ? esc(SUM_SCOPE.where) : "in your library"} ${e.n === 1 ? "has" : "have"} no summary yet.</b> Books are left out.</p>
       <p>${e.n === 1 ? "It goes" : "They go"} to <b>${esc(e.provider)} · ${esc(e.model)}</b> (Settings → AI → Paper summaries), one at a time, with your summary template.
       Cost: <b>${sumCost(e)}</b> (${esc(basisText(e))}). Your monthly budget applies.</p>
       <div class="row" style="gap:8px"><button class="btn primary small" id="lf-sumgo">Write the summaries</button><button class="btn small" id="lf-sumno">Cancel</button></div>`;
@@ -221,11 +236,15 @@ function sumBox() {
   box.innerHTML = html; box.classList.remove("hide");
   const go = $("#lf-sumgo", box), no = $("#lf-sumno", box), ok = $("#lf-sumok", box);
   if (go) go.onclick = async () => { if (!(await budgetOk(e.cost, e.basis === "prices" ? e.cost_high : null, e.cost_low))) return; go.disabled = true; try { const r = await api("/api/summaries", {files: e.files}); SUM_ST = r.status || {}; SUM_OPEN = false; SUM_WATCHED = true; toast(`Writing ${e.n} summar${e.n === 1 ? "y" : "ies"} in the background.`); sumPaint(); sumPoll(); } catch (er) { go.disabled = false; notifyError(er); } };
-  if (no) no.onclick = () => { SUM_OPEN = false; sumBox(); };
+  if (no) no.onclick = () => { SUM_OPEN = false; SUM_SCOPE = null; sumBox(); };
   if (ok) ok.onclick = () => { SUM_SEEN = st.ended; sumBox(); };
   if (st.ended && SUM_WATCHED && SUM_DONE !== st.ended) { SUM_DONE = st.ended; ctx.reload().then(() => { if (ctx.rerender) ctx.rerender(); else results(TOP && TOP.opts); }).catch(() => {}); }      // the new summaries: green "Ready to read" bars
 }
-async function sumOpen() { SUM_OPEN = true; await sumRefresh(); if (SUM && !SUM.n) { SUM_OPEN = false; toast("Every downloaded paper has a summary."); } }
+async function sumOpen(scope) {                                  // scope: {files, where} (a folder's papers, or those you ticked); none: the whole library
+  SUM_SCOPE = scope || null; SUM_OPEN = true; await sumRefresh();
+  if (SUM && !SUM.n) { SUM_OPEN = false; SUM_SCOPE = null; sumBox(); toast(scope ? "These papers all have a summary." : "Every downloaded paper has a summary."); return; }
+  const box = $("#lf-sumbox"); if (box && box.scrollIntoView) box.scrollIntoView({block: "nearest"});
+}
 function fillControls(el) {
   const L = lib(), opt = (v, t, cur) => `<option value="${esc(v)}"${cur === v ? " selected" : ""}>${esc(t)}</option>`;
   const P = L.filter(r => r.journal !== "Books");           // (books have their own tab: they are not a journal to filter papers by)
@@ -634,16 +653,18 @@ async function deleteItems(files) {      // delete papers or books for good, aft
     });
   } catch (er) { notifyError(er); }
 }
+const SEL_SUM = () => [...SEL].filter(f => needsSum(lib()[byFile(f)]));      // the ticked papers that have no summary
 function actionbar() {
   const bar = $("#lib-actionbar"); if (!bar) return;
   for (const f of [...SEL]) if (byFile(f) < 0) SEL.delete(f);
   bar.classList.toggle("hide", !SEL.size);
   if (!SEL.size) return;
   bar.innerHTML = `<b>${SEL.size} selected</b><span class="menuwrap"><button class="btn small" id="ab-fold">📁 Add to folder ▾</button></span>
-    <span class="menuwrap"><button class="btn small" id="ab-exp">Export ▾</button><div class="menu card hide" id="ab-expmenu"></div></span><button class="btn small" id="ab-kind" title="Say what these papers are: journal articles, preprints, conference papers, or reports, theses and other">Set type…</button><button class="btn small" id="ab-read" title="Read the authors, affiliations, conference, abstract and keywords from each PDF’s first page. You see what would be added before anything is changed.">Read details from the PDFs…</button><button class="btn small danger" id="ab-del">Delete…</button><button class="btn small" id="ab-clear">Clear</button>`;
+    <span class="menuwrap"><button class="btn small" id="ab-exp">Export ▾</button><div class="menu card hide" id="ab-expmenu"></div></span><button class="btn small" id="ab-kind" title="Say what these papers are: journal articles, preprints, conference papers, or reports, theses and other">Set type…</button><button class="btn small" id="ab-read" title="Read the authors, affiliations, conference, abstract and keywords from each PDF’s first page. You see what would be added before anything is changed.">Read details from the PDFs…</button>${SEL_SUM().length ? `<button class="btn small" id="ab-sum" title="Write the AI summary of each selected paper that has none yet (you see what it costs first)">${ico("sum", "sm")} Summarise ${SEL_SUM().length}…</button>` : ""}<button class="btn small danger" id="ab-del">Delete…</button><button class="btn small" id="ab-clear">Clear</button>`;
   $("#ab-kind").onclick = () => setKind([...SEL]);
   $("#ab-read").onclick = () => readMany([...SEL].filter(f => { const r = lib()[byFile(f)]; return r && !r.book; }), refreshList);
   $("#ab-del").onclick = () => deleteItems([...SEL]);
+  const sb = $("#ab-sum"); if (sb) sb.onclick = () => sumOpen({files: SEL_SUM(), where: "of those you selected"});
   $("#ab-clear").onclick = () => { SEL.clear(); $$(".rsel").forEach(c => c.checked = false); actionbar(); };
   $("#ab-fold").onclick = e => { e.stopPropagation(); folderPop(e.currentTarget, [...SEL], true); };
   $("#ab-exp").onclick = e => { e.stopPropagation(); exportMenu($("#ab-expmenu"), {files: [...SEL]}); };
@@ -750,9 +771,13 @@ function showFolderTab() {
     const rows = lib().map((r, i) => [r, i]).filter(([r]) => inFolder(r, FV.id)), kids = folderKids(FV.id).sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase(), undefined, {numeric: true}));
     // the folders inside this one, as tiles you can open or drop PDFs on; then every paper of this folder and of the folders under it (each paper's own folder is the tag on its row)
     body.innerHTML = (kids.length ? `<div class="fv-subs" role="group" aria-label="Folders inside this one">${kids.map(k => `<button type="button" class="fv-subtile" data-sub="${esc(k.id)}" data-drop="${esc(k.id)}" title="${esc(folderLabel(k))}"><span class="fp-name">📁 ${esc(k.name)}</span><small>${k.count} paper${k.count === 1 ? "" : "s"}${k.children ? " · " + k.children + " folder" + (k.children === 1 ? "" : "s") : ""}</small></button>`).join("")}</div>` : "") +
-      (rows.length ? `<div class="reshead">${readyKey(rows.map(([r]) => r))}</div>` : "") + `<div class="papers" id="fv-list">${rows.map(([r, i]) => row(r, i)).join("") || `<div class="card empty"><h2>${kids.length ? "No papers in this folder or the folders inside it yet" : "This folder is empty"}</h2>Drop PDFs here, use <b>＋ Add papers</b>, or use the 📁 button on any paper in the Library.</div>`}</div>`;
+      (rows.length ? `<div class="reshead">${readyKey(rows.map(([r]) => r))} <button class="btn small hide" id="fv-sum" title="Write the AI summary of every paper here that has none yet: this folder's and those of the folders inside it (you see what it costs first)"></button></div>
+        <div class="lf-sumbox hide" id="lf-sumbox" role="region" aria-label="Summaries for the papers here without one" aria-live="polite"></div><div class="actionbar card hide" id="lib-actionbar"></div>` : "") + `<div class="papers" id="fv-list">${rows.map(([r, i]) => row(r, i)).join("") || `<div class="card empty"><h2>${kids.length ? "No papers in this folder or the folders inside it yet" : "This folder is empty"}</h2>Drop PDFs here, use <b>＋ Add papers</b>, or use the 📁 button on any paper in the Library.</div>`}</div>`;
     $$(".fv-subtile", body).forEach(b => b.onclick = () => ctx.go({j: "@" + b.dataset.sub}));
     bindRows(body);
+    const fs = $("#fv-sum", body), inside = famOf(FV.id).size > 1;
+    if (fs) fs.onclick = () => sumOpen({files: fvPending(), where: inside ? "in this folder and the folders inside it" : "in this folder"});
+    actionbar(); sumPaint(); sumPoll();
   } else if (FV.tab === "ask") window.AskUI.mount(body, {folder: FV.id});
   else if (FV.tab === "matrix") window.MatrixUI.mount(body, FV.id);
   else if (FV.tab === "discover") window.DiscoverUI.mount(body, {folder: FV.id});
