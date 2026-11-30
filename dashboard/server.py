@@ -606,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
-            if not isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError)):
+            if not (self._answered and isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError))):
                 diaglog.error("request", e, path=(self.path or "").split("?")[0][:200])
             if self._answered:                      # (a stream or a file was already on its way: end it)
                 if not isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError)):          # (those: the browser left, which is no news)
@@ -1288,25 +1288,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.attached(res)
         if path == "/api/import/pdf":   # the raw PDF is the request body (not JSON); the name travels in a header
             n = int(self.headers.get("Content-Length") or 0)
+            name = urllib.parse.unquote(self.headers.get("X-Filename") or "paper.pdf")
             if not 0 < n <= 150 * 1024 * 1024:
+                diaglog.event("import.refused", where=path, name=os.path.basename(name), bytes=n, error="empty or larger than 150 MB")
                 return self.send_json({"error": "the file is empty or larger than 150 MB"}, 400)
             data = self.rfile.read(n)
             try:
-                res = importer.add_pdf(data, urllib.parse.unquote(self.headers.get("X-Filename") or "paper.pdf"), self.headers.get("X-Doi") or "")
+                res = importer.add_pdf(data, name, self.headers.get("X-Doi") or "")
             except ValueError as e:
+                diaglog.event("import.refused", where=path, name=os.path.basename(name), bytes=n, error=str(e)[:300])
                 return self.send_json({"error": str(e)}, 400)
             return self.finish_import(res, self.headers.get("X-Summarize") == "1")
         if path == "/api/import/analyse":   # a dropped PDF to look at first: nothing is filed until /api/import/confirm
             n = int(self.headers.get("Content-Length") or 0)
+            name = urllib.parse.unquote(self.headers.get("X-Filename") or "paper.pdf")
             if not 0 < n <= 150 * 1024 * 1024:
+                diaglog.event("import.refused", where=path, name=os.path.basename(name), bytes=n, error="empty or larger than 150 MB")
                 return self.send_json({"error": "the file is empty or larger than 150 MB"}, 400)
             data = self.rfile.read(n)
-            name = urllib.parse.unquote(self.headers.get("X-Filename") or "paper.pdf")
             try:
                 if books.is_epub(data) or self.headers.get("X-Kind") == "book":       # an EPUB is always a book; a PDF is one when the dialog says so (X-Kind: book)
                     return self.send_json({"ok": True, **books.analyse(data, name, hint_pdf=True)})
                 return self.send_json({"ok": True, **importer.analyse_pdf(data, name)})
             except ValueError as e:
+                diaglog.event("import.refused", where=path, name=os.path.basename(name), bytes=n, error=str(e)[:300])
                 return self.send_json({"error": str(e)}, 400)
         try:
             b = self.body()
@@ -1316,6 +1321,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 res = importer.confirm(b.get("token"), b.get("fields"))
             except ValueError as e:
+                diaglog.event("import.refused", where=path, title=str((b.get("fields") or {}).get("title") or "")[:120], error=str(e)[:300])
                 return self.send_json({"error": str(e)}, 400)
             return self.finish_import(res, bool(b.get("summarize")) and (b.get("fields") or {}).get("kind") != "book")      # (a book is never summarised by itself: it is long, and that costs)
         if path == "/api/book/summary/estimate":      # {file, chapter}: what a summary of that chapter costs, before it is asked for

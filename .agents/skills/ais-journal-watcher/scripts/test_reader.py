@@ -2339,9 +2339,20 @@ out["import"] = [len(imp), imp[0]["file"] == res["file"] if imp else None, imp[0
 # a row written while its PDF is not there
 dl.save_index({"doi": "10.5555/two", "title": "No File Here", "journal": "WITS 2026", "abbr": "WITS"}, "Papers/2026-12/WITS 2026/missing.pdf", "ok")
 out["nopdf"] = [e.get("nopdf") for e in log() if e["kind"] == "index.row" and e["file"].endswith("missing.pdf")]
+# a failed download of a paper you have (with its PDF) leaves the library as it was, and the log says that, not that a failed row was written
+dl.save_index({"doi": "10.5555/one", "title": "A Paper Added", "journal": "WITS 2026", "abbr": "WITS"}, "", "failed", "no access")
+out["kept"] = [[e["kind"] for e in log() if e.get("title") == "A Paper Added" and e["kind"] in ("index.kept", "index.row")][-1],
+               not [e for e in log() if e["kind"] == "index.row" and e.get("status") == "failed"]]
 # the bin
 d = deletion.delete_item(res["file"]); deletion.restore(d["undo"])
 out["bin"] = [e["kind"] for e in log() if e["kind"].startswith("bin.")]
+# Put back that is refused: an error with its reason, not a restore
+try:
+    deletion.restore("deleted-20260101-000000-abcdef")
+except ValueError:
+    pass
+out["refused_restore"] = [[e["kind"] for e in log() if e["kind"].startswith("bin.")] == out["bin"],
+                          [e["where"] for e in log() if e["kind"] == "error"][-1:] == ["bin.restore"]]
 # a failed import is noted with its reason
 tok2 = importer._stage(pdf("two"))
 real = dl.out_path
@@ -2369,6 +2380,15 @@ def bad():
 server.Handler.guarded(fake, bad)
 req = [e for e in log() if e["kind"] == "error" and e["where"] == "request"]
 out["request"] = [len(req), req[-1]["path"] if req else None, "missing piece" in req[-1]["error"] if req else None]
+# a time-out from a site the app was asking: the page is told, and so is the log; a browser that went away mid-answer is not news
+def slow():
+    raise TimeoutError("the site did not answer")
+def gone():
+    fake._answered = True
+    raise BrokenPipeError("the browser left")
+server.Handler.guarded(fake, slow); server.Handler.guarded(fake, gone)
+req = [e for e in log() if e["kind"] == "error" and e["where"] == "request"]
+out["timeouts"] = [len(req), "the site did not answer" in req[-1]["error"]]
 # a value that looks like an API key is never written
 diaglog.event("test", note="key sk-ant-abcdefghijklmnopqrstuv and more")
 raw = open(diaglog.path(), encoding="utf-8").read()
@@ -2390,6 +2410,9 @@ print("JSON" + json.dumps(out))
             o = json.loads(r.stdout.split("JSON", 1)[1])
             assert o["import"] == [1, True, True, 1, "ok", False], o["import"]
             assert o["nopdf"] == [True], o["nopdf"]
+            assert o["kept"] == ["index.kept", True], o["kept"]
+            assert o["refused_restore"] == [True, True], o["refused_restore"]
+            assert o["timeouts"] == [2, True], o["timeouts"]
             assert o["bin"] == ["bin.delete", "bin.restore"], o["bin"]
             assert o["failed"] == [1, True, True, "Fails To File"], o["failed"]
             assert o["check"] == [2, True, {"Papers/2026-12/WITS 2026": 2}], o["check"]

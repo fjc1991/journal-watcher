@@ -2746,6 +2746,12 @@ pl.FEED_HOST_PAUSE = 0                                                          
             dtxt_ = page.inner_text("#ab-diagcard")
             page.click("#ab-diag"); page.wait_for_function("(document.querySelector('#ab-diagsay') || {}).dataset && document.querySelector('#ab-diagsay').dataset.text", timeout=10000)
             copied_ = page.eval_on_selector("#ab-diagsay", "e => e.dataset.text"); said_ = page.inner_text("#ab-diagsay")
+            try:                                  # a dropped file the import refuses: noted with its name and why
+                urllib.request.urlopen(urllib.request.Request(base + "/api/import/analyse", b"not a pdf at all", {"X-Filename": "broken%20paper.pdf", "Content-Type": "application/pdf"}))
+            except urllib.error.HTTPError:
+                pass
+            refused_ = [json.loads(l) for l in api("/api/diagnostics")["text"].splitlines() if l.startswith("{") and '"import.refused"' in l]
+            check("a PDF the import refuses is noted in the diagnostics with its name and the reason", bool(refused_) and refused_[-1]["name"] == "broken paper.pdf" and refused_[-1]["error"], str(refused_[-1:]))
             check("Settings → About & updates → Diagnostics says what the log holds and that nothing is sent; Copy diagnostics gives the header (version, data folder) and the log (the app's start)",
                   "nothing in it is sent anywhere" in dtxt_.lower() and "never your notes" in dtxt_ and copied_.startswith("Journal Watcher diagnostics") and ("data folder: " + TMP) in copied_
                   and '"kind": "start"' in copied_ and ("Copied:" in said_ or "Could not copy" in said_) and "diagnostics.log" in said_, said_ + " · " + copied_[:200])

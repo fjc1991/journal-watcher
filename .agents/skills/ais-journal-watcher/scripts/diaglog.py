@@ -52,13 +52,19 @@ def event(what, **fields):
         p = path()
         with _lock:
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            try:
-                if os.path.getsize(p) > MAX:
-                    os.replace(p, p + ".1")
-            except OSError:
-                pass
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with open(p + ".lock", "a") as lk:
+                try:
+                    import fcntl                       # (another process of this app, a scheduled run, writes here too: cut and append one at a time)
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                except (ImportError, OSError):
+                    pass
+                try:
+                    if os.path.getsize(p) > MAX:
+                        os.replace(p, p + ".1")
+                except OSError:
+                    pass
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
     except Exception:  # noqa: BLE001
         pass
 

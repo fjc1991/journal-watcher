@@ -152,12 +152,15 @@ INDEX_LOCK = threading.RLock()     # one read-modify-write of Papers/_index.csv 
 def save_index(p, file, status, note=""):
     """Upsert one row per paper (keyed by DOI, else title). The file is replaced whole (a reader never sees half of it)."""
     with INDEX_LOCK:
-        _save_index(p, file, status, note)
+        wrote = _save_index(p, file, status, note)
     try:
         import diaglog
         there = bool(file) and os.path.isfile(os.path.join(ROOT, file))
-        diaglog.event("index.row", file=file, status=status, title=(p.get("title") or "")[:120], note=(note or "")[:120],
-                      **({"nopdf": True} if status == "ok" and file and not there else {}))
+        if wrote is False:                 # (the library already has this paper with its PDF: a failed download leaves it as it is)
+            diaglog.event("index.kept", status=status, title=(p.get("title") or "")[:120], note=(note or "")[:120])
+        else:
+            diaglog.event("index.row", file=file, status=status, title=(p.get("title") or "")[:120], note=(note or "")[:120],
+                          **({"nopdf": True} if status == "ok" and file and not there else {}))
     except Exception:  # noqa: BLE001
         pass
 
@@ -179,7 +182,7 @@ def _save_index(p, file, status, note):
         p.get("score", ""), file, status, note,
     ]))
     if status != "ok" and any(index_key(r) == index_key(row) and r.get("status") == "ok" and r.get("file") and os.path.exists(os.path.join(ROOT, r["file"])) for r in rows):
-        return                     # (a download that failed never takes a paper out of the library: its PDF came meanwhile, by another run or by you)
+        return False               # (a download that failed never takes a paper out of the library: its PDF came meanwhile, by another run or by you)
     rows = [r for r in rows if index_key(r) != index_key(row)] + [row]
     tmp = tmp_path(idx)
     with open(tmp, "w", newline="") as f:
@@ -187,6 +190,7 @@ def _save_index(p, file, status, note):
         w.writeheader()
         w.writerows(rows)
     os.replace(tmp, idx)
+    return True
 
 
 def out_path(p):

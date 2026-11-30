@@ -284,12 +284,17 @@ def restore(token):
     when the paper is in the library again meanwhile (you added it, or a run downloaded it). A folder: its files and the folders that were inside it, then the
     papers that went with it. A replaced PDF: back in its place, and the copy that replaced it goes to the bin in turn. Returns {"title", "file"}."""
     d, u = _undo_of(token)
-    _log("bin.restore", token=str(token)[:60], item=(u or {}).get("kind") or "", title=(u or {}).get("title") or "")
-    if u and u.get("kind") == "folder":
-        return _restore_folder(token)
-    if u and u.get("kind") == "replaced":
-        return _restore_replaced(token)
-    return _restore_item(token)
+    try:
+        res = _restore_folder(token) if u and u.get("kind") == "folder" else _restore_replaced(token) if u and u.get("kind") == "replaced" else _restore_item(token)
+    except Exception as e:
+        try:
+            import diaglog
+            diaglog.error("bin.restore", e, token=str(token)[:60], title=(u or {}).get("title") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    _log("bin.restore", token=str(token)[:60], item=(u or {}).get("kind") or "", title=(u or {}).get("title") or "", file=res.get("file") or "", errors=res.get("errors") or [])
+    return res
 
 
 def _restore_item(token):

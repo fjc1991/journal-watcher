@@ -1311,6 +1311,15 @@ The file is cut at 2 MB (the older part in `diagnostics.log.1`). A value that lo
 - **Offline:** `t_diaglog` covers a PDF added (its size on disk), a row without its PDF, the Bin, a failed import with its reason, the start-up check, an error inside a request, a masked key, the cut at the limit, the header, and where the file is. Each of these eight rules was undone in turn, and the test failed each time.
 - **Browser:** the Diagnostics card's wording, and Copy diagnostics giving the header and the start event.
 
+**Review.** Three reviewers checked the diff (privacy, robustness, correctness), and two skeptics checked each finding. Five held up, all fixed:
+- **A time-out or a reset from a site the app was calling was not logged**, though the page showed an error. Now only a browser that went away mid-answer is left out.
+- **Refused uploads were not logged** (an incomplete PDF, an empty or oversize file, a token no longer waiting). They are now `import.refused`, with the file name and the reason.
+- **A failed download of a paper you have was logged as a failed row**, though the index kept the paper as it was. It is now `index.kept`.
+- **Put back was logged before it happened**, even when refused. It is now logged after it succeeds, and a refusal is an error with its reason.
+- **Two processes cutting the log at once could lose the older half.** Cutting and appending now take a lock file beside the log.
+
+Each fix except the lock fails the test when undone. The lock has no test: the race needs two processes writing in the same few microseconds.
+
 ## 2. How it runs now (CLI agent)
 
 **Claude Sonnet 5.5 (`claude-sonnet-5-5`) via the Claude API is the main model** — `scripts/agent.py`
