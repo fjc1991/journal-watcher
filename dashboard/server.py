@@ -2154,7 +2154,9 @@ class Handler(BaseHTTPRequestHandler):
             files = b.get("files")
             if not isinstance(files, list):
                 return self.send_json({"error": "files must be a list"}, 400)
-            return self.send_json({**summaries.estimate([str(f) for f in files[:5000]]), "status": summaries.status()})
+            if len(files) > 5000:               # (said, not cut: an estimate for part of the list would not be what you asked about)
+                return self.send_json({"error": "That is %d papers: summarise at most 5,000 at a time (a folder inside this one, or fewer ticked)." % len(files)}, 400)
+            return self.send_json({**summaries.estimate([str(f) for f in files]), "status": summaries.status()})
         if path == "/api/summaries":             # {files}: summarise these papers (the list the estimate showed; one already summarised meanwhile is skipped) in the background
             if not summaries:
                 return self.send_json({"error": "AI features aren't installed"}, 501)

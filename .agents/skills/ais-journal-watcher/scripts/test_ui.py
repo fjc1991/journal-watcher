@@ -3574,6 +3574,11 @@ pl.FEED_HOST_PAUSE = 0                                                          
             check("…pressing it shows the estimate for those papers only (not the whole library), and spends nothing", sorted(rq_.value.post_data_json["files"]) == sorted([s1_, s2_])
                   and "2 papers in this folder and the folders inside it have no summary yet" in page.inner_text("#lf-sumbox") and "fake · m1" in page.inner_text("#lf-sumbox")
                   and not api("/api/summaries")["status"].get("running"), page.inner_text("#lf-sumbox")[:300])
+            try:                                  # more than 5,000 papers at once: refused and said, never estimated for part of them
+                api("/api/summaries/estimate", {"files": [s1_] * 5001}); big_ = (200, "")
+            except urllib.error.HTTPError as er_:
+                big_ = (er_.code, json.load(er_).get("error", ""))
+            check("…a list of more than 5,000 papers is refused with a reason, not estimated for the first 5,000", big_[0] == 400 and "at most 5,000" in big_[1], str(big_))
             page.goto(base + "/#/library"); page.wait_for_selector("#lf-sum", state="attached", timeout=10000); page.wait_for_timeout(500)      # (the same page, not reloaded: the box's state is kept)
             check("…a box left open on the folder page does not follow you to the Library (its papers are the folder's)", page.url.endswith("#/library") and page.locator("#lf-sumbox").count() == 1
                   and "in this folder" not in page.inner_text("#lf-sumbox") and page.locator("#lf-sumgo").count() == 0, "%s · %s" % (page.url, page.inner_text("#lf-sumbox")[:200]))
