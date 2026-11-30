@@ -3556,7 +3556,61 @@ pl.FEED_HOST_PAUSE = 0                                                          
                   len(rng_said_) == 1 and rng_said_[0].startswith("This is estimated at between about $0.40 and $1.62 (the higher figure is the one compared with your budget); $1.00 is left of this month’s budget")
                   and rng_said_[0].endswith("Start anyway?"), str(rng_said_)[:300])
             check("…a range whose high end still fits is not asked about", rng_ok_ == [True, True, True] and len(dialogs) == n_dlg_ + 1, "%s, %d questions" % (rng_ok_, len(dialogs) - n_dlg_))
+            # a folder page: "Summarise N papers…" in its Ready to read line covers the folder's papers and those of the folders inside it; ticked papers can be
+            # summarised on their own from the selection bar (a second paper without a summary, in a folder inside the first)
+            d3 = _pm2.open(); pg3 = d3.new_page(); pg3.insert_textbox(_pm2.Rect(60, 60, 540, 790), "A second paper waiting for its summary. " * 60, fontsize=10); d3.save(os.path.join(sumdir, "sumtest2.pdf")); d3.close()
+            with open(idxp, "a", newline="") as f_:
+                csv.writer(f_).writerow(["2026-10-29", "Test Journal", "TJ", "A second paper waiting for its summary", "Jane Doe", "10.9999/sum.2", "", "", "", "Papers/2025-04/SumTest/sumtest2.pdf", "ok", "browser"])
+            s1_, s2_ = "Papers/2025-04/SumTest/sumtest.pdf", "Papers/2025-04/SumTest/sumtest2.pdf"
+            sf_ = api("/api/folders", {"action": "create", "name": "Sum folder", "files": [s1_]})["id"]
+            si_ = api("/api/folders", {"action": "create", "name": "Sum inside", "parent": sf_, "files": [s2_]})["id"]
+            n_lib_pending_ = api("/api/summaries")["n"]
+            page.goto("about:blank"); page.goto(base + "/#/folder/" + sf_); page.wait_for_selector("#fv-sum:not(.hide)", timeout=10000)
+            check("a folder page offers 'Summarise N papers…' in its Ready to read line, counting the papers of the folder and of the folders inside it that have no summary",
+                  "Summarise 2 papers" in page.inner_text("#fv-sum") and "0 of 2 summarised" in page.inner_text(".reshead").lower() and n_lib_pending_ > 2, "%s · %s · library %d" % (page.inner_text("#fv-sum"), page.inner_text(".reshead"), n_lib_pending_))
+            with page.expect_request(lambda q: q.url.endswith("/api/summaries/estimate")) as rq_:
+                page.click("#fv-sum")
+            page.wait_for_selector("#lf-sumgo", timeout=8000)
+            check("…pressing it shows the estimate for those papers only (not the whole library), and spends nothing", sorted(rq_.value.post_data_json["files"]) == sorted([s1_, s2_])
+                  and "2 papers in this folder and the folders inside it have no summary yet" in page.inner_text("#lf-sumbox") and "fake · m1" in page.inner_text("#lf-sumbox")
+                  and not api("/api/summaries")["status"].get("running"), page.inner_text("#lf-sumbox")[:300])
+            try:                                  # more than 5,000 papers at once: refused and said, never estimated for part of them
+                api("/api/summaries/estimate", {"files": [s1_] * 5001}); big_ = (200, "")
+            except urllib.error.HTTPError as er_:
+                big_ = (er_.code, json.load(er_).get("error", ""))
+            check("…a list of more than 5,000 papers is refused with a reason, not estimated for the first 5,000", big_[0] == 400 and "at most 5,000" in big_[1], str(big_))
+            page.goto(base + "/#/library"); page.wait_for_selector("#lf-sum", state="attached", timeout=10000); page.wait_for_timeout(500)      # (the same page, not reloaded: the box's state is kept)
+            check("…a box left open on the folder page does not follow you to the Library (its papers are the folder's)", page.url.endswith("#/library") and page.locator("#lf-sumbox").count() == 1
+                  and "in this folder" not in page.inner_text("#lf-sumbox") and page.locator("#lf-sumgo").count() == 0, "%s · %s" % (page.url, page.inner_text("#lf-sumbox")[:200]))
+            if not page.locator("#lib-results .rsel").count():
+                page.click("#lf-list")                                                                     # (the Library opens on its journal tiles: List all shows the rows)
+            page.wait_for_selector("#lib-results .rsel", timeout=10000)
+            other_ = page.evaluate("(skip) => [...document.querySelectorAll('#lib-results .rsel')].map(c => c.dataset.sel).find(f => !skip.includes(f))", [s1_, s2_])
+            page.check('.rsel[data-sel="%s"]' % other_); page.wait_for_selector("#lib-actionbar:not(.hide)")
+            page.goto(base + "/#/folder/" + sf_); page.wait_for_selector("#fv-sum:not(.hide)", timeout=10000); page.wait_for_timeout(300)
+            check("…a paper ticked in the Library, not in this folder, is not this folder page's selection", page.locator("#lib-actionbar.hide").count() == 1, page.inner_text("#lib-actionbar"))
+            page.check('.rsel[data-sel="%s"]' % s2_); page.wait_for_selector("#ab-sum", timeout=5000)
+            check("ticking papers on a folder page shows the selection bar, with 'Summarise 1…' for the ticked one without a summary", "1 selected" in page.inner_text("#lib-actionbar") and "Summarise 1" in page.inner_text("#ab-sum"),
+                  page.inner_text("#lib-actionbar"))
+            page.click("#ab-sum"); page.wait_for_selector("#lf-sumgo", timeout=8000)
+            check("…its box speaks of the selected paper only", "1 paper of those you selected has no summary yet" in page.inner_text("#lf-sumbox"), page.inner_text("#lf-sumbox")[:200])
+            page.click("#lf-sumgo")
+            ok_sel_ = False
+            for _ in range(160):
+                if not api("/api/summaries")["status"]["running"] and os.path.exists(os.path.join(sumdir, "sumtest2.md")):
+                    ok_sel_ = True; break
+                time.sleep(0.25)
+            try:
+                page.wait_for_function("document.querySelector('#fv-sum') && /Summarise 1 paper\u2026/.test(document.querySelector('#fv-sum').textContent)", timeout=15000)
+            except Exception:  # noqa: BLE001  (the check below says what is wrong)
+                pass
+            check("…'Write the summaries' writes the selected paper's summary only, and the folder's button then counts one fewer", ok_sel_ and "FAKE SUMMARY" in open(os.path.join(sumdir, "sumtest2.md")).read()
+                  and not os.path.exists(os.path.join(sumdir, "sumtest.md")) and "Summarise 1 paper" in page.inner_text("#fv-sum"), "%s · %s" % (ok_sel_, page.inner_text("#fv-sum")))
+            page.evaluate("document.querySelector('#ab-clear') && document.querySelector('#ab-clear').click()")
+            api("/api/folders", {"action": "delete", "id": sf_, "children": "delete", "quiet": True})
+            page.goto("about:blank"); page.goto(base + "/#/library"); page.wait_for_selector("#lf-sum:not(.hide)", timeout=8000)
             page.click("#lf-sum"); page.wait_for_selector("#lf-sumgo")
+            check("…and the Library's own button is about the whole library again", "in your library" in page.inner_text("#lf-sumbox"), page.inner_text("#lf-sumbox")[:200])
             budget_asks("#lf-sumgo", "summarising the papers without a summary")
             check("…and no summary was written", not os.path.exists(os.path.join(sumdir, "sumtest.md")) and not api("/api/summaries")["status"].get("running"))
             page.click("#lf-sumgo")

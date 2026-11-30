@@ -10638,6 +10638,9 @@ print("OK")
                 en = su.estimate(); assert en["basis"] == "prices" and en["provider"] == "anth" and en["cost"] > e["cost"] and en["cost_low"] > e["cost_low"] and en["cost_high"] > e["cost_high"], (en, e)
                 index(["a", "f1"]); write_cfg({**CFG, "features": {"ask": {"provider": "fake", "model": "m1"}, "summarize": {"provider": "fake", "model": "m1"}}})
                 e2 = su.estimate(); small = ai.estimate("summarize", ai.pdf_chars(os.path.join(root, rel("f1")), False)[1] + 3000, su.OUT_TOKENS)      # two papers: each end is the sum over the papers
+                # a folder's papers (or those you ticked): only those of them without a summary are counted and priced; a paper outside the list is not
+                e3 = su.estimate([rel("f1"), rel("b"), "Papers/2026-09/MIS Quarterly/nope.pdf"])
+                assert e3["n"] == 1 and e3["files"] == [rel("f1")] and abs(e3["cost"] - small) < 1e-9 and su.estimate([])["n"] == 0 and su.estimate()["n"] == 2, (e3, small)
                 assert e2["n"] == 2 and abs(e2["cost"] - (e["cost"] + small)) < 1e-4 and e2["cost_low"] < e2["cost"] < e2["cost_high"] and abs(e2["per_paper"] - e2["cost"] / 2) < 1e-9, (e2, e, small)
             finally:
                 ns_.sha1_of = real_sha; del ai.open; shutil.copy(src, os.path.join(root, rel("a"))); index(["a", "b", "book", "missing", "failed"])
