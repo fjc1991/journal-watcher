@@ -153,6 +153,13 @@ def save_index(p, file, status, note=""):
     """Upsert one row per paper (keyed by DOI, else title). The file is replaced whole (a reader never sees half of it)."""
     with INDEX_LOCK:
         _save_index(p, file, status, note)
+    try:
+        import diaglog
+        there = bool(file) and os.path.isfile(os.path.join(ROOT, file))
+        diaglog.event("index.row", file=file, status=status, title=(p.get("title") or "")[:120], note=(note or "")[:120],
+                      **({"nopdf": True} if status == "ok" and file and not there else {}))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _save_index(p, file, status, note):

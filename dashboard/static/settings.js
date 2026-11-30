@@ -465,7 +465,21 @@ async function renderAbout(body) {
       <label class="chk"><input type="checkbox" id="ab-auto" data-now${U.auto ? " checked" : ""}> Look for updates by itself (a little after start-up and every six hours); a button appears in the top bar when one is ready</label>
       <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Update address</summary><label class="chk" style="margin-top:6px">Feed <input type="text" id="ab-feed" value="${esc(U.feed_url || "")}" placeholder="https://… /appcast.json" style="flex:1"> <button class="btn small" id="ab-feedsave">Save</button></label>
       <p class="hint">Where the app asks for news of new versions: a small <code>appcast.json</code> that <code>app/release.sh</code> writes. Leave it as it is unless you moved it.</p></details>
-      <div class="st-msg" id="ab-msg"></div></div>`;
+      <div class="st-msg" id="ab-msg"></div></div>
+    <div class="card st-card" id="ab-diagcard"><h2>Diagnostics</h2>
+      <p class="hint">A log of what happens to your PDFs and your library on this computer: each PDF added, replaced, moved or deleted, each library entry whose PDF is not on this computer, and every error. Nothing in it is sent anywhere. In the Mac app it is kept outside your data folder, so Dropbox does not carry it to your other computers (its place is shown when you copy it). It holds file names and paper titles, never your notes, summaries or API keys. When something goes wrong, copy it and paste it into a message.</p>
+      <div class="st-actions" style="margin:6px 0 0"><button class="btn" id="ab-diag">Copy diagnostics</button><span class="hint" id="ab-diagsay" style="margin:0" aria-live="polite"></span></div></div>`;
+  $("#ab-diag", body).onclick = async () => {
+    const say = $("#ab-diagsay", body);
+    try {
+      const d = await api("/api/diagnostics"), lines = d.text.split("\n").length;
+      let ok = false;
+      try { await navigator.clipboard.writeText(d.text); ok = true; } catch (e) { /* the page has no clipboard access: the selected copy below */ }
+      if (!ok) { const t = document.createElement("textarea"); t.value = d.text; t.style.position = "fixed"; t.style.opacity = "0"; document.body.append(t); t.select(); try { ok = document.execCommand("copy"); } catch (e) { ok = false; } t.remove(); }
+      say.textContent = ok ? `Copied: ${lines} lines. The log is in ${d.path}` : `Could not copy it here. The log is in ${d.path}`;
+      say.dataset.text = d.text;                       // (what was copied: the tests read it)
+    } catch (e) { say.textContent = e.message; }
+  };
   $("#ab-welcome", body).onclick = () => { close(); window.Welcome && window.Welcome.open(0); };
   $("#ab-author", body).onclick = () => { close(); window.About && window.About.open(); };
   if ($("#ab-move", body)) $("#ab-move", body).onclick = async () => { try { const r = await window.pywebview.api.change_home(); if (r && r.error) toast(r.error); } catch (e) { toast(String(e && e.message || e)); } };

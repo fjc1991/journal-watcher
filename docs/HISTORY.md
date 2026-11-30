@@ -1283,6 +1283,34 @@ Skip is unchanged: the card says it is already in the Library, and nothing is wr
 - **The wording.** "Summarise the other N…" read oddly when nothing was summarised yet. It is now "Summarise N papers…", as in the Library.
 - **Bar actions did not redraw a folder page.** Set type, Read details and Add to folder on a folder page redrew only the Library's list. They now redraw the folder page.
 
+### Item 56. A diagnostic log on each computer (2026-11-30)
+
+**Asked.** After 76 WITS papers showed on the laptop without their PDFs: is the app collecting telemetry, so the problem can be traced?
+
+**Found.** No telemetry, by design (the README: no analytics, no server of ours), and no log either: the Mac app's printed errors went nowhere. What was known came from Dropbox:
+- the library list (`Papers/_index.csv`, last changed 27 November) had 76 WITS rows filed under `Papers/2026-01/WITS 2026/`;
+- that folder did not exist in Dropbox;
+- there was no `Papers/_removed`, so the Bin had not taken them.
+
+The import writes the PDF before its row (`importer._file`), so a row cannot be written for a PDF that failed to save. A few hours later, 23 of the PDFs appeared in that folder with their details and summaries, all written at 23:43 on 30 November, which suggests they were added again on the main computer. What happened to the 26 November copies cannot be recovered.
+
+**The user's choice.** A local diagnostic log, not telemetry; nothing sent anywhere.
+
+**The change.** `diaglog.py` writes one JSON line per event to `diagnostics.log` in the per-computer folder (`paths.LOCAL`: in the Mac app outside the data folder). Events:
+- `import.pdf`: the file, its bytes, and its size on disk after the write.
+- `index.row`: every row `download.save_index` writes. A row whose status is ok while its PDF is not on disk is marked `nopdf`, which is the state seen on the laptop.
+- `bin.delete`, `bin.folder`, `bin.restore`, `bin.forget`, `bin.purge` and `replace.pdf`.
+- `pdfcheck.removed` (Check my PDFs) and `sync.set_aside` (conflicted copies).
+- `start`: the version and the data folder.
+- `library.check`: once after start-up, the rows whose PDF is not on this computer, counted by folder.
+- `error`: a failed import (`import.confirm`) and any error inside a request.
+
+The file is cut at 2 MB (the older part in `diagnostics.log.1`). A value that looks like an API key is masked; notes and summaries are never written. `GET /api/diagnostics` and Settings → About & updates → Diagnostics → Copy diagnostics give a header (version, data folder, this computer's folder, system) and the log.
+
+**Tests.**
+- **Offline:** `t_diaglog` covers a PDF added (its size on disk), a row without its PDF, the Bin, a failed import with its reason, the start-up check, an error inside a request, a masked key, the cut at the limit, the header, and where the file is. Each of these eight rules was undone in turn, and the test failed each time.
+- **Browser:** the Diagnostics card's wording, and Copy diagnostics giving the header and the start event.
+
 ## 2. How it runs now (CLI agent)
 
 **Claude Sonnet 5.5 (`claude-sonnet-5-5`) via the Claude API is the main model** — `scripts/agent.py`

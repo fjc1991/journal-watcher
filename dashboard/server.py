@@ -55,6 +55,7 @@ import prefs  # noqa: E402
 import signins  # noqa: E402
 import identity  # noqa: E402
 import deletion  # noqa: E402
+import diaglog  # noqa: E402
 import support  # noqa: E402
 import syncinfo  # noqa: E402
 import uiprefs  # noqa: E402
@@ -605,6 +606,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError)):
+                diaglog.error("request", e, path=(self.path or "").split("?")[0][:200])
             if self._answered:                      # (a stream or a file was already on its way: end it)
                 if not isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError)):          # (those: the browser left, which is no news)
                     traceback.print_exc()
@@ -1200,6 +1203,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": str(e)}, 400)
         if path == "/api/interests":    # your topics, their words, the methods, and the score a paper needs
             return self.send_json(watchlist.interests())
+        if path == "/api/diagnostics":  # Settings → About & updates → Copy diagnostics: the log kept on this computer (diaglog.py), with what it is about
+            return self.send_json({"text": diaglog.text(), "path": diaglog.path()})
         if path == "/api/snapshots":    # the daily snapshots of your own files on this computer
             return self.send_json({"snapshots": aifiles.snapshots(), "keep": aifiles.KEEP_SNAPSHOTS})
         if path == "/api/backup":       # ?pdfs=1: a zip of your own data (notes, cards, folders, tags, settings…), optionally with the PDFs
@@ -2463,6 +2468,8 @@ def start(port=8765, quiet=False):
     importer.sweep()           # dropped PDFs nobody confirmed or cancelled within a day are forgotten (a confirmation of an older one is refused anyway)
     updater.start_background()
     threading.Thread(target=lambda: ac.backfill(pl.library()), daemon=True).start()   # authors the feeds left out (a few Crossref lookups, once)
+    diaglog.event("start", version=updater.version() if updater else "?", data_folder=paths.ROOT, this_computer=paths.LOCAL, port=port)
+    threading.Thread(target=diaglog.check_library, daemon=True, name="diag-library").start()     # (the library rows whose PDF is not on this computer, noted once)
     threading.Thread(target=_daily_snapshot, daemon=True).start()                     # your notes, folders, index and settings, kept once a day on this computer
     if indexer:
         indexer.kick(25)       # read papers into the index for Ask a little after start-up (local model only, switchable in the activity tray)

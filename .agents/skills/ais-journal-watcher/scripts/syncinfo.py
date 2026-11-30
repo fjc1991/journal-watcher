@@ -262,6 +262,11 @@ def set_aside(rel):
     dest = os.path.join(os.path.realpath(paths.PAPERS), "_conflicts", time.strftime("%Y%m%d-%H%M%S"), os.path.relpath(full, root))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(full, dest)
+    try:
+        import diaglog
+        diaglog.event("sync.set_aside", file=os.path.relpath(full, root), to=os.path.relpath(dest, root))
+    except Exception:  # noqa: BLE001
+        pass
     _cache["at"] = 0.0
     return os.path.relpath(dest, root)
 
