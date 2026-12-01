@@ -606,8 +606,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
-            if not (self._answered and isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError))):
-                diaglog.error("request", e, path=(self.path or "").split("?")[0][:200])
+            if not (self._answered and isinstance(e, (ConnectionResetError, BrokenPipeError))):      # (only those mean the browser left mid-answer; a time-out is a site
+                diaglog.error("request", e, path=(self.path or "").split("?")[0][:200])            #  the app was asking, also in a stream that has begun)
             if self._answered:                      # (a stream or a file was already on its way: end it)
                 if not isinstance(e, (ConnectionResetError, BrokenPipeError, TimeoutError)):          # (those: the browser left, which is no news)
                     traceback.print_exc()

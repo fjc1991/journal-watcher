@@ -2386,9 +2386,12 @@ def slow():
 def gone():
     fake._answered = True
     raise BrokenPipeError("the browser left")
-server.Handler.guarded(fake, slow); server.Handler.guarded(fake, gone)
+def slow_in_stream():                  # (a stream whose first lines went out, then a site it was asking did not answer)
+    fake._answered = True
+    raise TimeoutError("the site did not answer in a stream")
+server.Handler.guarded(fake, slow); server.Handler.guarded(fake, gone); server.Handler.guarded(fake, slow_in_stream)
 req = [e for e in log() if e["kind"] == "error" and e["where"] == "request"]
-out["timeouts"] = [len(req), "the site did not answer" in req[-1]["error"]]
+out["timeouts"] = [len(req), "the site did not answer" in req[-2]["error"], "in a stream" in req[-1]["error"]]
 # a value that looks like an API key is never written
 diaglog.event("test", note="key sk-ant-abcdefghijklmnopqrstuv and more")
 raw = open(diaglog.path(), encoding="utf-8").read()
@@ -2412,7 +2415,7 @@ print("JSON" + json.dumps(out))
             assert o["nopdf"] == [True], o["nopdf"]
             assert o["kept"] == ["index.kept", True], o["kept"]
             assert o["refused_restore"] == [True, True], o["refused_restore"]
-            assert o["timeouts"] == [2, True], o["timeouts"]
+            assert o["timeouts"] == [3, True, True], o["timeouts"]
             assert o["bin"] == ["bin.delete", "bin.restore"], o["bin"]
             assert o["failed"] == [1, True, True, "Fails To File"], o["failed"]
             assert o["check"] == [2, True, {"Papers/2026-12/WITS 2026": 2}], o["check"]
