@@ -374,7 +374,7 @@ def download_paper(p, env, dry=False, browser=None):
         res = _download_paper(p, env, dry, browser)
         return res
     finally:
-        if not (res and res[0]):
+        if dry or not (res and res[0]):                  # (a dry run writes no PDF either)
             prune_empty(out_path(p))
 
 

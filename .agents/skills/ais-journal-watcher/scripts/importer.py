@@ -469,7 +469,7 @@ def _read(data):
         kind, venue = got["kind"], got["venue"]
     title = _pick_title(meta_title, got["title"], r["headline"], first)
     return {"dois": dois[:4], "title": re.sub(r"\s+", " ", title or "").strip(), "pages": r["pages_read"], "scan": bool(r["pages_read"] and r["scans"] * 2 >= r["pages_read"] and r["words"] < 60),
-            "kind": kind, "venue": venue, "label": label, "got": got}
+            "kind": kind, "venue": venue, "label": label, "got": got, "text": r["text"][:30000]}
 
 
 def _pick_title(meta_title, layout_title, headline, first_page):
@@ -557,7 +557,9 @@ def analyse_pdf(data, filename="paper.pdf", use_ai=None):
         if not guess_from_pdf and got.get("title"):
             guess = got["title"]
     for c in cands:
-        c["title_fits"] = c["doi_printed"] or not guess_from_pdf or title_fits(c["title"], guess)
+        c["title_fits"] = not guess_from_pdf or title_fits(c["title"], guess) or (c["doi_printed"] and identity.title_score(c["title"], info["text"]) >= identity.TITLE_FULL)
+        # (a record found by a DOI the PDF prints: its title is the PDF's, or is printed in full on its first pages; a long title cut off in the headline, or set in
+        #  small capitals ("R EVIEW M ODERATION"), still counts; a stale record whose title is not on the PDF does not)
     pick = 0 if cands and cands[0]["verdict"] != "mismatch" and cands[0]["title_fits"] else -1
     hint = ""
     if pick < 0 and cands and cands[0]["verdict"] != "mismatch":

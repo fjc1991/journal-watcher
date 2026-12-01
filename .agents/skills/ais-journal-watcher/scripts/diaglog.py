@@ -45,7 +45,7 @@ README = """What Journal Watcher did, on each computer that uses this library.
 
 One folder per computer (its name, then the start of its id), one file per month. Each line is one event, as JSON:
   t            when, on that computer's clock (local time)
-  kind         what happened: start, stop, request (a page asked the app for something: method, path, status, ms, the paper),
+  kind         what happened: start, stop, request (a page asked the app for something: method, path, status, ms, the paper; a search or a question only by its length),
                import.pdf, index.row, bin.delete, folder.pruned, scan.start, scan.end, ai.job (with its cost), library.check, error (with a trace) …
   computer     the computer's name (Settings) and computer_id, its id; version, the app's version
 
@@ -67,8 +67,8 @@ def _whoami():
             version = updater.version()
         except Exception:  # noqa: BLE001
             version = "?"
-        name = re.sub(r"[^\w .()&'+-]+", "", str(me.get("name") or "")).strip()[:40] or "This computer"
-        _who.update(name=str(me.get("name") or name), id=str(me.get("id") or "")[:8], version=version,
+        name = re.sub(r"[^\w .()&'+-]+", "", str(me.get("name") or "")).strip().lstrip(".").strip()[:40] or "This computer"     # (a folder name: no path, no "." or "..")
+        _who.update(name=name, id=str(me.get("id") or "")[:8], version=version,
                     folder="%s (%s)" % (name, str(me.get("id") or "")[:6]) if me.get("id") else name)
     return _who
 

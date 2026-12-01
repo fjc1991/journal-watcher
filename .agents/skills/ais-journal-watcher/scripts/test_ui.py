@@ -3186,8 +3186,9 @@ pl.FEED_HOST_PAUSE = 0                                                          
                 if os.path.exists(marker): break
                 page.wait_for_timeout(250)
             rows_after = list(csv.DictReader(open(idxp, newline=""))); r1 = [r_ for r_ in rows_after if r_["doi"] == "10.9999/pc.wrong1"][0]
-            removed_dirs = [d_ for d_ in os.listdir(os.path.join(TMP, "Papers", "_removed")) if not d_.startswith(("deleted-", "folder-", "replaced-"))] if os.path.isdir(os.path.join(TMP, "Papers", "_removed")) else []      # (not what was deleted earlier in this run: that is kept there too, for Undo)
-            check("'Remove and download again' moves that PDF and its summary aside (Papers/_removed, nothing deleted), the library forgets it, and the paper is queued for download again",
+            rmroot = os.path.join(TMP, "Papers", "_removed")
+            removed_dirs = [d_ for d_ in (os.listdir(rmroot) if os.path.isdir(rmroot) else []) if os.path.exists(os.path.join(rmroot, d_, "_undo.json")) and json.load(open(os.path.join(rmroot, d_, "_undo.json"), encoding="utf-8")).get("why") == "Check my PDFs"]      # (it goes to the Bin, with a record that says why)      # (not what was deleted earlier in this run: that is kept there too, for Undo)
+            check("'Remove and download again' puts that PDF and its summary in the Bin (Papers/_removed, with its record), the library forgets it, and the paper is queued for download again",
                   not os.path.exists(os.path.join(folderp, "wrong1.pdf")) and not os.path.exists(os.path.join(folderp, "wrong1.md")) and len(removed_dirs) == 1
                   and os.path.exists(os.path.join(TMP, "Papers", "_removed", removed_dirs[0], "2025-03", "CheckTest", "wrong1.pdf")) and os.path.exists(os.path.join(TMP, "Papers", "_removed", removed_dirs[0], "2025-03", "CheckTest", "wrong1.md"))
                   and r1["status"] == "removed" and os.path.exists(os.path.join(folderp, "wrong2.pdf")) and os.path.exists(marker) and open(marker).read() == "doi:10.9999/pc.wrong1", str((removed_dirs, r1["status"], open(marker).read() if os.path.exists(marker) else None)))
@@ -3815,7 +3816,7 @@ pl.FEED_HOST_PAUSE = 0                                                          
             dlg_ = dialogs[n_dlg:]
             check("deleting asks first, saying what goes, that it waits 7 days in the Bin, and that it is not downloaded again", dlg_ and "Bin" in dlg_[0] and "7 days" in dlg_[0] and "notes, highlights, summary and card" in dlg_[0] and "will not download it again" in dlg_[0], dlg_[:1])
             check("…and the paper, its notes and its summary are gone, and the index says you deleted it", victim["file"] not in [r_["file"] for r_ in api("/api/library")] and not any(os.path.exists(os.path.join(delp, n_)) for n_ in ("gone.pdf", "gone.notes.json", "gone.md"))
-                  and any(r_["doi"] == "10.9999/del.gone" and r_["status"] == "deleted" and not r_["file"] for r_ in csv.DictReader(open(os.path.join(TMP, "Papers", "_index.csv"), newline=""))), str(os.listdir(delp)))
+                  and any(r_["doi"] == "10.9999/del.gone" and r_["status"] == "deleted" and not r_["file"] for r_ in csv.DictReader(open(os.path.join(TMP, "Papers", "_index.csv"), newline=""))), str(os.listdir(delp) if os.path.isdir(delp) else "(its folder is gone too: nothing else was in it)"))
             page.fill("#lf-q", "")
             n_runs = len(api("/api/runs"))
             if n_runs:

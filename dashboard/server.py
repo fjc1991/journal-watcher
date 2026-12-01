@@ -618,13 +618,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_response(self, code, message=None):
         self._answered = True                       # (an answer has begun: a later error cannot be sent as JSON any more)
+        self._status = code                         # (for the log: _log_request)
         super().send_response(code, message)
 
+    LOG_QUERY = {"file", "id", "fid", "folder", "run", "rid", "token", "tab", "kind", "page", "from", "to", "template", "type", "journal", "year", "month", "sort", "pending", "full"}
+    # (query parameters that name a paper, folder, run or view: logged as they are; any other (a search, a question, a filter you typed) only by its length, as it may be
+    #  text from your notes)
     QUIET = ("/api/events", "/api/activity", "/api/sync/status", "/api/update", "/favicon.ico")      # asked by the page by itself, every few seconds or minutes: not logged
-
-    def send_response(self, code, message=None):
-        self._status = code
-        super().send_response(code, message)
 
     def _log_request(self, t0):
         """One line per thing you did in the page (Logs/<computer>/…): method, path, status, time taken and the paper or folder it was about. Never a request's body
@@ -633,7 +633,7 @@ class Handler(BaseHTTPRequestHandler):
             u = urllib.parse.urlsplit(self.path or "")
             if u.path in self.QUIET or u.path == "/" or u.path.startswith(("/static/", "/files/")) or not u.path.startswith("/api/"):
                 return
-            q = {k: v[0][:300] for k, v in urllib.parse.parse_qs(u.query).items() if v}
+            q = {k: (v[0][:300] if k in self.LOG_QUERY else "[%d characters]" % len(v[0])) for k, v in urllib.parse.parse_qs(u.query).items() if v}
             diaglog.event("request", method=self.command, path=u.path[:200], status=getattr(self, "_status", None), ms=round(1000 * (time.time() - t0)), **({"query": q} if q else {}))
         except Exception:  # noqa: BLE001
             pass
