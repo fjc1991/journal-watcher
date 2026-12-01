@@ -1005,6 +1005,15 @@ def main():
         assert ns.sha1_known(b) is None
     check("pdf hash: never an old answer: another size, another time, a replacement with the same size and time, a rewrite in the same instant, a file changed while it was read, a deleted file", t_sha_changes)
 
+    def _quiet_sha_saves():
+        """No save of the PDF-hash map from here on: a pending one is cancelled, one already under way is waited for, and nothing is left marked as to be saved."""
+        for t in [t for t in threading.enumerate() if isinstance(t, threading.Timer) and getattr(t, "function", None) is ns.sha_flush]:
+            t.cancel()
+            if t is not threading.current_thread():
+                t.join(10)
+        with ns._sha_lock:
+            ns._sha_state["timer"], ns._sha_state["dirty"] = None, False
+
     def t_sha_restart():
         assert os.path.realpath(ns.SHA_CACHE).startswith(os.path.realpath(paths.LOCAL) + os.sep), ns.SHA_CACHE          # on this computer…
         for shared in (PAPERS, bl.INDEX, os.path.join(paths.STATE, "index"), os.path.join(paths.STATE, "ai_cache")):     # …and not where the papers or the shared caches are
@@ -1055,10 +1064,7 @@ def main():
             # the map; with the 0.05 s delay above that save could land after the next damaged map is written and replace it, on a slow machine: so no save by
             # itself from here on, and none pending.)
             ns.SHA_SAVE_S = 3600
-            with ns._sha_lock:
-                pending, ns._sha_state["timer"] = ns._sha_state["timer"], None
-            if pending:
-                pending.cancel()
+            _quiet_sha_saves()
             builtins.open(ns.SHA_CACHE, "w").write('{"v": 2, "files": {"' + ps[3].replace("\\", "\\\\")); ns.sha_forget()
             assert ns.sha1_known(ps[3]) is None and ns.sha1_of(ps[3]) == want[3]
             st = os.stat(ps[3])
@@ -1073,11 +1079,8 @@ def main():
                 json.dump(bad, builtins.open(ns.SHA_CACHE, "w")); ns.sha_forget()
                 assert ns.sha1_known(ps[3]) is None and ns.sha1_of(ps[3]) == want[3], bad
         finally:
-            with ns._sha_lock:
-                pending, ns._sha_state["timer"] = ns._sha_state["timer"], None
-            if pending:
-                pending.cancel()
-            ns.SHA_CACHE, ns.SHA_SAVE_S = keep; ns.sha_forget()
+            _quiet_sha_saves(); ns.sha_forget()              # (before the map's place is put back: nothing of this test is saved there)
+            ns.SHA_CACHE, ns.SHA_SAVE_S = keep
     check("pdf hash: the map is kept on this computer and survives a restart; it is written only after a new hash; a file that changed while the app was closed is read again, a damaged or lying map is never believed", t_sha_restart)
 
     def t_sha_threads():
