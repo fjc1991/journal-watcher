@@ -162,10 +162,19 @@ def delete_item(file):
             uiprefs.update({}, ["jw-pos:" + file, "jw-skim-on:" + file])
         except Exception:  # noqa: BLE001
             pass
+        _log("bin.delete", file=file, item=kind, files=len(deleted) if isinstance(deleted, (list, tuple)) else deleted, undo=token)
         return {"title": row.get("title") or os.path.basename(file), "deleted": deleted, "kind": kind, "undo": token}
 
 
 TOKEN = re.compile(r"(deleted|folder|replaced)-\d{8}-\d{6}-[0-9a-f]{6}")
+
+
+def _log(what, **f):
+    try:
+        import diaglog
+        diaglog.event(what, **f)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _token(kind):
@@ -245,6 +254,7 @@ def purge_old():
                 if u.get("with") and _undo_of(u["with"])[1]:
                     continue                                      # (a paper that went with a folder leaves with that folder, not a few minutes before it)
                 if time.time() - _when(u) > _keep(u) * 86400:
+                    _log("bin.purge", token=name, title=u.get("title") or "", file=u.get("file") or "")
                     for t in u.get("papers") or []:
                         d2, u2 = _undo_of(t)
                         if u2:
@@ -260,6 +270,7 @@ def forget(token):
         d, u = _undo_of(token)
         if not u:
             raise ValueError("That is not in the bin any more.")
+        _log("bin.forget", token=str(token)[:60], title=u.get("title") or "")
         for t in u.get("papers") or []:
             d2, u2 = _undo_of(t)
             if u2:
@@ -273,11 +284,17 @@ def restore(token):
     when the paper is in the library again meanwhile (you added it, or a run downloaded it). A folder: its files and the folders that were inside it, then the
     papers that went with it. A replaced PDF: back in its place, and the copy that replaced it goes to the bin in turn. Returns {"title", "file"}."""
     d, u = _undo_of(token)
-    if u and u.get("kind") == "folder":
-        return _restore_folder(token)
-    if u and u.get("kind") == "replaced":
-        return _restore_replaced(token)
-    return _restore_item(token)
+    try:
+        res = _restore_folder(token) if u and u.get("kind") == "folder" else _restore_replaced(token) if u and u.get("kind") == "replaced" else _restore_item(token)
+    except Exception as e:
+        try:
+            import diaglog
+            diaglog.error("bin.restore", e, token=str(token)[:60], title=(u or {}).get("title") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    _log("bin.restore", token=str(token)[:60], item=(u or {}).get("kind") or "", title=(u or {}).get("title") or "", file=res.get("file") or "", errors=res.get("errors") or [])
+    return res
 
 
 def _restore_item(token):
@@ -404,6 +421,7 @@ def delete_folder(fid, papers=False, children="delete"):
                 u2["with"] = token
                 _write_undo(d2, u2)
     fo.delete(fid, children)
+    _log("bin.folder", title=f["name"], folders=len(fam), papers=gone, kept=kept, undo=token)
     return {"title": f["name"], "count": len(fam), "papers": gone, "kept": kept, "undo": token}
 
 
@@ -465,6 +483,7 @@ def replace_pdf(file, data):
             with open(tmp, "wb") as fh:
                 fh.write(data)
             os.replace(tmp, full)
+            _log("replace.pdf", file=file, bytes=len(data), was_missing=True)
             return {"file": file, "undo": None}
         try:
             sha = ns.sha1_of(full)
@@ -491,6 +510,7 @@ def replace_pdf(file, data):
         with open(os.path.join(_removed_root(), token, "_undo.json"), "w", encoding="utf-8") as fh:
             json.dump({"token": token, "kind": "replaced", "title": title, "file": file, "when": time.time(), "keep": KEEP_DAYS, "files": rels}, fh, ensure_ascii=False)
         _forget_index(sha)
+        _log("replace.pdf", file=file, bytes=len(data), undo=token)
         return {"file": file, "undo": token}
 
 

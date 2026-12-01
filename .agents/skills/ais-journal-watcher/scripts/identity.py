@@ -351,6 +351,11 @@ def _remove(file):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.move(src, dst)
         moved.append(os.path.relpath(dst, root))
+    try:
+        import diaglog
+        diaglog.event("pdfcheck.removed", file=os.path.relpath(pdf, root), moved_to=moved[:1])
+    except Exception:  # noqa: BLE001
+        pass
     row["file"], row["status"] = "", "removed"
     row["note"] = ("removed by Check my PDFs: it did not look like this paper (kept in %s)" % os.path.relpath(dest_root, root))[:300]
     tmp = idx + ".tmp"

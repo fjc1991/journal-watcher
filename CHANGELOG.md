@@ -2,6 +2,10 @@
 
 Release notes: `.github/workflows/release.yml` reads the bullets under the heading of the version being released (`## 1.2.0`) and shows them in the app's "Update available" dialog.
 
+## 1.4.5
+
+- **A diagnostic log on each computer, and Copy diagnostics.** Journal Watcher now notes what happens to your PDFs and your library: each PDF it adds (where it was written and its size on disk), each library entry and whether its PDF was there when it was written, each PDF replaced, moved, deleted or put back, and every error. At start-up it also notes the library entries whose PDF is not on this computer (for example, still syncing). Settings → About & updates → Diagnostics → Copy diagnostics puts the log on your clipboard to paste into a message. Nothing in it is sent anywhere, it holds file names and titles but never your notes, summaries or API keys, and in the Mac app it is kept outside your data folder, so Dropbox does not carry it.
+
 ## 1.4.4
 
 - **Summarise a folder's papers from the folder.** A folder page now has "Summarise N papers…" next to "Ready to read · 27 of 103 summarised by AI". It covers the papers of the folder and of the folders inside it that have no summary yet. As in the Library, you see the model and what it may cost before anything is spent, and the job runs in the background (the AI activity tray shows it and can cancel it).

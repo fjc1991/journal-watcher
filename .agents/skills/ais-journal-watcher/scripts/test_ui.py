@@ -2742,6 +2742,19 @@ pl.FEED_HOST_PAUSE = 0                                                          
             page.wait_for_function("/9[.]9[.]9/.test(document.querySelector('#st-body').textContent)")        # (the card from the early block above is drawn again by the click)
             check("Settings → About & updates shows the version, where your data lives and what the update status is", "1.0.0" in page.inner_text("#st-body") and TMP in page.inner_text("#st-body") and "9.9.9" in page.inner_text("#st-body"), page.inner_text("#st-body")[:300])
             check("…and says whether the update's digital signature is checked (this test copy has no signing key built in, so it says it only checks the checksum)", "does not check" in page.inner_text("#ab-sig") and api("/api/update")["signed"] is False, page.inner_text("#ab-sig"))
+            # Diagnostics: the log kept on this computer, copied with what it is about (nothing sent anywhere)
+            dtxt_ = page.inner_text("#ab-diagcard")
+            page.click("#ab-diag"); page.wait_for_function("(document.querySelector('#ab-diagsay') || {}).dataset && document.querySelector('#ab-diagsay').dataset.text", timeout=10000)
+            copied_ = page.eval_on_selector("#ab-diagsay", "e => e.dataset.text"); said_ = page.inner_text("#ab-diagsay")
+            try:                                  # a dropped file the import refuses: noted with its name and why
+                urllib.request.urlopen(urllib.request.Request(base + "/api/import/analyse", b"not a pdf at all", {"X-Filename": "broken%20paper.pdf", "Content-Type": "application/pdf"}))
+            except urllib.error.HTTPError:
+                pass
+            refused_ = [json.loads(l) for l in api("/api/diagnostics")["text"].splitlines() if l.startswith("{") and '"import.refused"' in l]
+            check("a PDF the import refuses is noted in the diagnostics with its name and the reason", bool(refused_) and refused_[-1]["name"] == "broken paper.pdf" and refused_[-1]["error"], str(refused_[-1:]))
+            check("Settings → About & updates → Diagnostics says what the log holds and that nothing is sent; Copy diagnostics gives the header (version, data folder) and the log (the app's start)",
+                  "nothing in it is sent anywhere" in dtxt_.lower() and "never your notes" in dtxt_ and copied_.startswith("Journal Watcher diagnostics") and ("data folder: " + TMP) in copied_
+                  and '"kind": "start"' in copied_ and ("Copied:" in said_ or "Could not copy" in said_) and "diagnostics.log" in said_, said_ + " · " + copied_[:200])
             feed["version"] = "1.0.0"; api("/api/update/check", {}); page.click('.st-tabs button[data-t="about"]'); page.wait_for_selector("#ab-go")
             page.wait_for_function("/newest version/.test((document.querySelector('#ab-status') || {}).textContent || '')")
             check("a feed that names the version you have is 'the newest version', with when it was checked (and no problem box)", "You have the newest version (1.0.0)." in page.inner_text("#ab-status") and page.locator("#ab-problem").count() == 0 and api("/api/update")["checked_ok"] is True, page.inner_text("#ab-status"))

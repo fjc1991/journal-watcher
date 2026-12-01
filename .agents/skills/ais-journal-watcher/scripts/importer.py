@@ -209,9 +209,14 @@ def _file(p, data, note, after=None):
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, dest)
+        rel = os.path.relpath(dest, dl.ROOT)
+        try:
+            import diaglog
+            diaglog.event("import.pdf", file=rel, bytes=len(data), on_disk=os.path.getsize(dest) if os.path.exists(dest) else None, title=(p.get("title") or "")[:120])
+        except Exception:  # noqa: BLE001
+            pass
         if after:
             after(dest)
-        rel = os.path.relpath(dest, dl.ROOT)
         dl.save_index(p, rel, "ok", note)
         return {"file": rel, "title": p["title"], "existing": False, "note": note}
 
@@ -604,7 +609,12 @@ def confirm(token, fields):
             res = _replace(ex, data, title, authors, det, f)
         else:
             res = _file(p, data, note, after=lambda dest: kinds.write_sidecar(dest, kind, p["journal"], label, dl.index_key(p), f.get("type") or "", det))
-    except Exception:
+    except Exception as e:
+        try:
+            import diaglog
+            diaglog.error("import.confirm", e, title=str(title)[:120])
+        except Exception:  # noqa: BLE001
+            pass
         try:
             os.replace(claimed, path)                    # filing failed: the PDF waits again
         except OSError:

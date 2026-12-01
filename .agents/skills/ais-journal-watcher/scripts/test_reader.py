@@ -2311,6 +2311,125 @@ print("JSON" + json.dumps(out))
           "put back before its folder is in it again; a replaced paper's details come back; Replace brings a missing PDF back; a book is never replaced; a damaged record "
           "is kept; a folder's papers leave with it; a drop's Undo deletes quietly only an empty folder", t_bin_edges)
 
+    def t_diaglog():
+        """The diagnostic log kept on this computer: each PDF added (where, how big on disk), each library row (and whether its PDF was there), the bin's moves,
+        a failed import, the library rows whose PDF is not on this computer, an error inside a request; a key-like value is masked; the file is cut at its limit;
+        Copy diagnostics gives a header with the version and the data folder."""
+        import subprocess
+        home, loc = tempfile.mkdtemp(prefix="jw-home-"), tempfile.mkdtemp(prefix="jw-local-")
+        try:
+            child = r"""
+import json, os, sys
+sys.path.insert(0, %r)
+import paths
+paths.seed_home()
+import download as dl, deletion, importer, diaglog, pipeline as pl
+ROOT = paths.ROOT
+out = {}
+log = lambda: [json.loads(l) for l in open(diaglog.path(), encoding="utf-8") if l.strip()]
+pdf = lambda tag: b"%%PDF-1.4\n" + tag.encode() + b"\n" + b"0" * 41000 + b"\n%%%%EOF\n"
+# a PDF you add
+tok = importer._stage(pdf("one"))
+res = importer.confirm(tok, {"title": "A Paper Added", "authors": "Ana Ruiz", "journal": "WITS 2026", "pub_date": "2026-12", "doi": "10.5555/one", "kind": "conference", "source": "hand"})
+L = log()
+imp = [e for e in L if e["kind"] == "import.pdf"]
+row = [e for e in L if e["kind"] == "index.row" and e["file"] == res["file"]]
+out["import"] = [len(imp), imp[0]["file"] == res["file"] if imp else None, imp[0]["bytes"] == imp[0]["on_disk"] == len(pdf("one")) if imp else None,
+                 len(row), row[0]["status"] if row else None, "nopdf" in row[0] if row else None]
+# a row written while its PDF is not there
+dl.save_index({"doi": "10.5555/two", "title": "No File Here", "journal": "WITS 2026", "abbr": "WITS"}, "Papers/2026-12/WITS 2026/missing.pdf", "ok")
+out["nopdf"] = [e.get("nopdf") for e in log() if e["kind"] == "index.row" and e["file"].endswith("missing.pdf")]
+# a failed download of a paper you have (with its PDF) leaves the library as it was, and the log says that, not that a failed row was written
+dl.save_index({"doi": "10.5555/one", "title": "A Paper Added", "journal": "WITS 2026", "abbr": "WITS"}, "", "failed", "no access")
+out["kept"] = [[e["kind"] for e in log() if e.get("title") == "A Paper Added" and e["kind"] in ("index.kept", "index.row")][-1],
+               not [e for e in log() if e["kind"] == "index.row" and e.get("status") == "failed"]]
+# the bin
+d = deletion.delete_item(res["file"]); deletion.restore(d["undo"])
+out["bin"] = [e["kind"] for e in log() if e["kind"].startswith("bin.")]
+# Put back that is refused: an error with its reason, not a restore
+try:
+    deletion.restore("deleted-20260101-000000-abcdef")
+except ValueError:
+    pass
+out["refused_restore"] = [[e["kind"] for e in log() if e["kind"].startswith("bin.")] == out["bin"],
+                          [e["where"] for e in log() if e["kind"] == "error"][-1:] == ["bin.restore"]]
+# a failed import is noted with its reason
+tok2 = importer._stage(pdf("two"))
+real = dl.out_path
+def boom(p):
+    raise OSError("No space left on device")
+dl.out_path = boom
+try:
+    importer.confirm(tok2, {"title": "Fails To File", "authors": "", "journal": "WITS 2026", "pub_date": "2026-12", "doi": "10.5555/three", "kind": "conference", "source": "hand"})
+except OSError:
+    pass
+dl.out_path = real
+errs = [e for e in log() if e["kind"] == "error" and e["where"] == "import.confirm"]
+out["failed"] = [len(errs), "No space left on device" in errs[0]["error"] if errs else None, "Traceback" in errs[0]["trace"] if errs else None, errs[0].get("title") if errs else None]
+# the rows whose PDF is not on this computer
+os.remove(os.path.join(ROOT, res["file"]))
+diaglog.check_library()
+chk = [e for e in log() if e["kind"] == "library.check"][-1]
+out["check"] = [chk["missing"], sorted(chk["examples"]) == sorted([res["file"], "Papers/2026-12/WITS 2026/missing.pdf"]), chk["folders"]]
+# an error inside a request (the server's guard)
+sys.path.insert(0, paths.DASHBOARD); os.environ["JW_NO_UPDATE_CHECK"] = "1"
+import server
+fake = type("H", (), {"path": "/api/something?x=1", "send_json": lambda self, o, *a: o, "close_connection": False})()
+def bad():
+    raise KeyError("missing piece")
+server.Handler.guarded(fake, bad)
+req = [e for e in log() if e["kind"] == "error" and e["where"] == "request"]
+out["request"] = [len(req), req[-1]["path"] if req else None, "missing piece" in req[-1]["error"] if req else None]
+# a time-out from a site the app was asking: the page is told, and so is the log; a browser that went away mid-answer is not news
+def slow():
+    raise TimeoutError("the site did not answer")
+def gone():
+    fake._answered = True
+    raise BrokenPipeError("the browser left")
+def slow_in_stream():                  # (a stream whose first lines went out, then a site it was asking did not answer)
+    fake._answered = True
+    raise TimeoutError("the site did not answer in a stream")
+server.Handler.guarded(fake, slow); server.Handler.guarded(fake, gone); server.Handler.guarded(fake, slow_in_stream)
+req = [e for e in log() if e["kind"] == "error" and e["where"] == "request"]
+out["timeouts"] = [len(req), "the site did not answer" in req[-2]["error"], "in a stream" in req[-1]["error"]]
+# a value that looks like an API key is never written
+diaglog.event("test", note="key sk-ant-abcdefghijklmnopqrstuv and more")
+raw = open(diaglog.path(), encoding="utf-8").read()
+out["masked"] = ["abcdefghijklmnopqrstuv" not in raw, "[a key, not logged]" in raw]
+# Copy diagnostics: a header, then the log
+t = diaglog.text()
+out["text"] = [t.startswith("Journal Watcher diagnostics"), ("data folder: " + ROOT) in t, "version: " in t, '"kind": "import.pdf"' in t]
+# cut at its limit: the older part in .1, and the text still has both
+diaglog.MAX = 2000
+for i in range(80):
+    diaglog.event("filler", n=i, pad="x" * 60)
+out["rotated"] = [os.path.exists(diaglog.path() + ".1"), os.path.getsize(diaglog.path()) < 6000, '"n": 79' in diaglog.text()]
+out["where"] = diaglog.path().startswith(paths.LOCAL)
+print("JSON" + json.dumps(out))
+""" % HERE
+            env = {k_: v for k_, v in os.environ.items() if k_ not in ("JW_HOME", "JW_LOCAL", "OPENAI_API_KEY")}
+            r = subprocess.run([sys.executable, "-c", child], env=dict(env, JW_HOME=home, JW_LOCAL=loc, JW_NO_KEYCHAIN="1"), capture_output=True, text=True, timeout=180)
+            assert r.returncode == 0, r.stderr[-2000:]
+            o = json.loads(r.stdout.split("JSON", 1)[1])
+            assert o["import"] == [1, True, True, 1, "ok", False], o["import"]
+            assert o["nopdf"] == [True], o["nopdf"]
+            assert o["kept"] == ["index.kept", True], o["kept"]
+            assert o["refused_restore"] == [True, True], o["refused_restore"]
+            assert o["timeouts"] == [3, True, True], o["timeouts"]
+            assert o["bin"] == ["bin.delete", "bin.restore"], o["bin"]
+            assert o["failed"] == [1, True, True, "Fails To File"], o["failed"]
+            assert o["check"] == [2, True, {"Papers/2026-12/WITS 2026": 2}], o["check"]
+            assert o["request"] == [1, "/api/something", True], o["request"]
+            assert o["masked"] == [True, True], o["masked"]
+            assert o["text"] == [True, True, True, True], o["text"]
+            assert o["rotated"] == [True, True, True], o["rotated"]
+            assert o["where"] is True, o["where"]
+        finally:
+            shutil.rmtree(home, ignore_errors=True); shutil.rmtree(loc, ignore_errors=True)
+    check("the diagnostic log on this computer: each PDF added (with its size on disk), each library row and whether its PDF was there, the bin, a failed import "
+          "with its reason, the rows whose PDF is not on this computer, an error inside a request; a key-like value is masked, the file is cut at its limit, and "
+          "Copy diagnostics starts with the version and the data folder", t_diaglog)
+
     def t_delete_items():
         """What you added can be deleted: a paper or a book is deleted for good (files, notes, summary, card, search index, folders, reading status) and stays out of
         later runs, adding it yourself brings it back, a past run's record can be deleted, and an API key can be removed from this computer."""
