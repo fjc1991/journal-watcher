@@ -6626,7 +6626,14 @@ print("OK")
         f = os.path.join(d, time.strftime("%Y-%m") + ".jsonl")
         lines = [json.loads(x) for x in open(f, encoding="utf-8")]
         mine = [x for x in lines if x["kind"] == "test.shared"][-1]
-        assert mine["computer_id"] == me["id"][:8] and mine["computer"] == me["name"] and mine["version"] and mine["note"] == "[a key, not logged]", mine
+        clean = dg._whoami()["name"]                    # (the name as it can name a folder: safe characters, no leading dots, at most 40)
+        assert mine["computer_id"] == me["id"][:8] and mine["computer"] == clean and clean and len(clean) <= 40 and mine["version"] and mine["note"] == "[a key, not logged]", mine
+        dg._who.clear(); keep_ = si.me
+        try:
+            si.me = lambda: {"id": "", "name": "../../outside"}
+            assert os.path.dirname(dg.shared_dir()) == os.path.join(ROOT, "Logs") and ".." not in os.path.basename(dg.shared_dir()), dg.shared_dir()     # a name never leads out of Logs/
+        finally:
+            si.me = keep_; dg._who.clear()
         job = [x for x in lines if x["kind"] == "ai.job" and x.get("label") == "Card · A shared-log test"][-1]
         assert job["cost"] == 0.0123 and job["status"] == "done", job
         assert os.path.exists(os.path.join(ROOT, "Logs", "README.txt")) and gl.glob(os.path.join(ROOT, "Logs", "*", "*.jsonl"))
