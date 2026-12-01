@@ -55,6 +55,24 @@ _SPECIAL = str.maketrans({"ø": "o", "đ": "d", "ł": "l", "ı": "i", "ð": "d",
 
 
 # --- text helpers ---------------------------------------------------------------------------------------------------------------------------------------------------
+_SPACING_ACCENT = {"\u00a8": "\u0308", "\u00b4": "\u0301", "`": "\u0300", "\u02c6": "\u0302", "\u02dc": "\u0303", "\u02da": "\u030a", "\u02c7": "\u030c", "\u02d8": "\u0306"}
+_ACCENT_BEFORE = re.compile("(?<=[^\\W\\d_])([\u00a8\u00b4`\u02c6\u02dc\u02da\u02c7\u02d8])([A-Za-z\u0131\u0237])|(?<![^\\W\\d_])([\u00a8\u00b4\u02c6\u02dc\u02da\u02c7\u02d8]) ?([A-Za-z\u0131\u0237])")
+_CEDILLA = re.compile("([cCsStT]) ?\u00b8|\u00b8 ?([cCsStT])")      # (set after its letter, or before it)
+
+
+def join_accents(s):
+    """Accents that LaTeX set as characters of their own, before their letter: "H¨useyin" -> "Hüseyin", "Sof´ıa" -> "Sofía", "Jo˜ao" -> "João", "c¸" -> "ç". A PDF's text
+    layer often has them so, and a name read with the accent apart is two words. A backtick is joined only inside a word ("Giuffr`e")."""
+    if not s or not any(c in s for c in "\u00a8\u00b4`\u02c6\u02dc\u02da\u02c7\u02d8\u00b8"):
+        return s
+
+    def one(m):
+        acc, letter = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        return unicodedata.normalize("NFC", {"\u0131": "i", "\u0237": "j"}.get(letter, letter) + _SPACING_ACCENT[acc])
+    s = _ACCENT_BEFORE.sub(one, s)
+    return _CEDILLA.sub(lambda m: unicodedata.normalize("NFC", (m.group(1) or m.group(2)) + "\u0327"), s)
+
+
 def fold(s):
     """Lower-case, no accents, ligatures spelled out (ﬁ -> fi), soft hyphens and apostrophes removed (O'Brien -> obrien, Møller -> moller)."""
     s = unicodedata.normalize("NFKD", (s or "").lower().translate(_SPECIAL))
@@ -122,7 +140,7 @@ def read_pdf(data):
                 big = [(t, b) for s, t, b in spans if s >= top - 0.5 and (len(t) > 2 or t.isalpha()) and not SECTION_HEAD.match(t)]      # short words of the title ("on", "a") stay: a PDF may set each word apart
                 if any(b for _, b in big) and not all(b for _, b in big):
                     big = [(t, b) for t, b in big if b]       # a bold title with its byline in the same size: the bold part is the title
-                headline = " ".join(t for t, _ in big)[:140]
+                headline = join_accents(" ".join(t for t, _ in big))[:140]
         return {"text": text, "meta": meta, "meta_title": (md.get("title") or "").strip(), "headline": headline, "pages_read": read, "scans": scans, "words": len(text.split())}
 
 

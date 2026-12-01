@@ -6564,6 +6564,10 @@ print("OK")
         finally:
             im.crossref_search, im.crossref_meta = orig
 
+        for raw, want in (("H\u00a8useyin Tanriverdi", "H\u00fcseyin Tanriverdi"), ("Sof\u00b4\u0131a Calder\u00b4on", "Sof\u00eda Calder\u00f3n"), ("Jo\u02dcao", "Jo\u00e3o"),
+                          ("Gon\u00b8calves", "Gon\u00e7alves"), ("Giuffr`e", "Giuffr\u00e8"), ("Wenner\u02daas", "Wenner\u00e5s"), ("\u00b4Alvaro", "\u00c1lvaro"),
+                          ("use `code` here", "use `code` here"), ("x \u00b8 y", "x \u00b8 y"), ("plain", "plain")):      # LaTeX's accents set apart from their letter
+            assert idn.join_accents(raw) == want and pm._sp(raw) == want, (raw, idn.join_accents(raw), want)
         assert not pm._is_place("*The bulk of the work was done by a student.") and pm._is_place("Lisbon, Portugal") and pm._is_place("United Kingdom")
         line = pm._Line(0, 0, 100, 10, 10, False, "Ann Lee Bob Ray", [(4, "1"), (99, "2")], 0)        # a mark set past the end of the line: no IndexError
         pm._split_names(line)

@@ -14,6 +14,7 @@ papers, drafts), and adds what Crossref never has (affiliations, e-mails, the ki
 import re
 import unicodedata
 
+import identity  # noqa: E402
 import kinds
 
 MAX_AUTHORS, MAX_ABSTRACT, MAX_KEYWORDS = 60, 6000, 30
@@ -59,7 +60,7 @@ def _fold(s):
 
 
 def _sp(s):
-    return re.sub(r"\s+", " ", str(s or "")).strip()
+    return identity.join_accents(re.sub(r"\s+", " ", str(s or "")).strip())     # ("H¨useyin" is one name: identity.join_accents)
 
 
 class _Line:
