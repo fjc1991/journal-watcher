@@ -200,7 +200,8 @@ def out_path(p):
     doi = (p.get("doi") or "nodei").replace("/", "-")
     slug = re.sub(r"[^a-z0-9]+", "-", (p.get("title") or "").lower()).strip("-")
     slug = "-".join(slug.split("-")[:6])
-    d = os.path.join(PAPERS, ym, p.get("journal", "Unknown"))         # (not made here: only when a PDF is written into it, so a scan that finds no PDF leaves no empty folder)
+    d = os.path.join(PAPERS, ym, p.get("journal", "Unknown"))
+    os.makedirs(d, exist_ok=True)                        # (callers write into it at once; download_paper removes it again when no PDF came: prune_empty)
     return os.path.join(d, "%s_%s_%s_%s.pdf" % (ym, p.get("abbr", "xx"), doi, slug))
 
 
@@ -366,7 +367,18 @@ def try_elsevier_api(doi, key, insttoken=None):
 
 def download_paper(p, env, dry=False, browser=None):
     """Returns (ok, file, note). `browser` is an open browser.Browser, or None
-    to skip the real-browser step."""
+    to skip the real-browser step. When no PDF came, the month and journal folders made for it go again if nothing else is in them (a weekly check
+    left an empty folder for every paper it could not download: 151 in one library)."""
+    res = None
+    try:
+        res = _download_paper(p, env, dry, browser)
+        return res
+    finally:
+        if not (res and res[0]):
+            prune_empty(out_path(p))
+
+
+def _download_paper(p, env, dry=False, browser=None):
     doi = p.get("doi")
     path = out_path(p)
     attempts = []

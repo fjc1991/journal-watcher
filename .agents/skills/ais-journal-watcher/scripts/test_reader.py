@@ -6588,8 +6588,19 @@ print("OK")
         folder the app empties (a delete, a PDF set aside by Check my PDFs, a failed write) goes with its month if nothing else is in it."""
         import download as dl2
         p = {"title": "A Paper Nobody Could Download", "journal": "Journal Of Nowhere", "abbr": "JN", "doi": "10.5555/nowhere", "pub_date": "1986-01-15"}
-        path = dl2.out_path(p)
-        assert not os.path.exists(os.path.dirname(path)) and not os.path.exists(os.path.join(dl2.PAPERS, "1986-01")), "working out a path makes no folder"
+        real = dl2._download_paper
+        try:
+            dl2._download_paper = lambda *a, **k: (False, None, "no route found a PDF")
+            assert dl2.download_paper(p, {})[0] is False
+            assert not os.path.exists(os.path.join(dl2.PAPERS, "1986-01")), "a paper with no PDF leaves no month or journal folder"
+            def found(p_, env, dry=False, browser=None):
+                path_ = dl2.out_path(p_); open(path_, "wb").write(b"%PDF"); return True, path_, "test"
+            dl2._download_paper = found
+            ok, got, _ = dl2.download_paper(p, {})
+            assert ok and os.path.isfile(got), "a paper that came keeps its folder"
+            os.remove(got); dl2.prune_empty(got)
+        finally:
+            dl2._download_paper = real
         os.makedirs(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")); open(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal", "k.pdf"), "wb").write(b"%PDF")
         os.makedirs(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal")); open(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal", ".DS_Store"), "wb").write(b"x")
         assert dl2.prune_empty(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal", "gone.pdf")) == [os.path.join("1986-02", "Empty Journal")]   # (only .DS_Store: empty)

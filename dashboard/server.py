@@ -644,9 +644,9 @@ class Handler(BaseHTTPRequestHandler):
         self._answered, self._status = False, None       # (one handler serves a connection's requests one after another)
         t0 = time.time()
         try:
-            return self._guarded(fn)
+            return Handler._guarded(self, fn)            # (through the class: a test calls guarded with a stand-in for the handler)
         finally:
-            self._log_request(t0)
+            Handler._log_request(self, t0)
 
     def _guarded(self, fn):
         try:
