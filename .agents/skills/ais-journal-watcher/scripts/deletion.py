@@ -136,6 +136,8 @@ def delete_item(file):
                     deleted.append(os.path.relpath(p, root))
                 except OSError:
                     pass
+        for d in {os.path.dirname(p) for p in files}:          # its month and journal folders, if it was the last thing in them
+            dl.prune_empty(d)
         if moved:
             try:
                 with open(os.path.join(keep_dir, "_undo.json"), "w", encoding="utf-8") as f:

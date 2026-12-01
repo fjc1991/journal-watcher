@@ -261,6 +261,7 @@ def file_inbox_pdf(filename: str, paper_id: str) -> str:
         if not dl.is_pdf(f.read()):
             return "that file is not a full PDF"
     dest = dl.out_path(p)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(src, dest)
     dl.save_index(with_topics(p), os.path.relpath(dest, ROOT), "ok", "inbox")
     return "filed -> " + os.path.relpath(dest, ROOT)

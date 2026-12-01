@@ -356,6 +356,7 @@ def _remove(file):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.move(src, dst)
         moved.append(os.path.relpath(dst, root))
+    dl.prune_empty(pdf)                                           # (its month and journal folders, if it was the last thing in them)
     try:
         import diaglog
         diaglog.event("pdfcheck.removed", file=os.path.relpath(pdf, root), moved_to=moved[:1])

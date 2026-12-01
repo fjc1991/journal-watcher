@@ -200,9 +200,40 @@ def out_path(p):
     doi = (p.get("doi") or "nodei").replace("/", "-")
     slug = re.sub(r"[^a-z0-9]+", "-", (p.get("title") or "").lower()).strip("-")
     slug = "-".join(slug.split("-")[:6])
-    d = os.path.join(PAPERS, ym, p.get("journal", "Unknown"))
-    os.makedirs(d, exist_ok=True)
+    d = os.path.join(PAPERS, ym, p.get("journal", "Unknown"))         # (not made here: only when a PDF is written into it, so a scan that finds no PDF leaves no empty folder)
     return os.path.join(d, "%s_%s_%s_%s.pdf" % (ym, p.get("abbr", "xx"), doi, slug))
+
+
+MONTH_DIR = re.compile(r"\d{4}-\d{2}")
+
+
+def prune_empty(path):
+    """Remove the journal folder of `path` (a file or a folder under Papers/YYYY-MM/…) and then its month folder, each only when nothing is left in it (a Finder
+    .DS_Store does not count). Never above Papers/ and never outside a month folder (_removed, _folders… are left alone). Returns the folders removed."""
+    base = os.path.realpath(PAPERS)
+    d = os.path.realpath(path if os.path.isdir(path) else os.path.dirname(path))
+    gone = []
+    while d.startswith(base + os.sep):
+        if not MONTH_DIR.fullmatch(os.path.relpath(d, base).split(os.sep)[0]):
+            break
+        try:
+            names = os.listdir(d)
+            if any(n != ".DS_Store" for n in names):
+                break
+            if names:
+                os.remove(os.path.join(d, ".DS_Store"))
+            os.rmdir(d)
+        except OSError:                                  # (a file arrived meanwhile, or Dropbox holds it: it stays)
+            break
+        gone.append(os.path.relpath(d, base))
+        d = os.path.dirname(d)
+    if gone:
+        try:
+            import diaglog
+            diaglog.event("folder.pruned", folders=gone)
+        except Exception:  # noqa: BLE001
+            pass
+    return gone
 
 
 MEMBER_FOR = {"informs": "informs", "aisel": "ais"}  # publisher -> member sign-in (browser.MEMBER_SITES)
@@ -361,6 +392,7 @@ def download_paper(p, env, dry=False, browser=None):
         if not dry:
             tmp = tmp_path(path)                         # (written whole, then put in place: a full disk or a quit never leaves half a PDF under the paper's name)
             try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(tmp, "wb") as f:
                     f.write(data)
                 os.replace(tmp, path)
@@ -369,6 +401,7 @@ def download_paper(p, env, dry=False, browser=None):
                     os.remove(tmp)
                 except OSError:
                     pass
+                prune_empty(path)                        # (the folder made for it, if nothing else is in it)
                 raise
             save_index(p, os.path.relpath(path, ROOT), "ok", via)
         return True, path, via

@@ -6578,6 +6578,26 @@ print("OK")
     check("titles: the metadata title only when the page prints it; the headline keeps short words and leaves out the byline and 'Abstract'; a Crossref record is preselected only if its title is the PDF's; "
           "a footnote is no place; author marks are placed in the cleaned line (no IndexError)", t_titles_read_and_matched)
 
+    def t_no_empty_folders():
+        """A scan worked out each paper's path and made its month and journal folders before any PDF was found, so papers that were never downloaded left
+        empty folders behind (151 in one library, 1 Dec 2026: 1986-01, 1995-08/Econometric Theory…). Folders are now made when a PDF is written, and a
+        folder the app empties (a delete, a PDF set aside by Check my PDFs, a failed write) goes with its month if nothing else is in it."""
+        import download as dl2
+        p = {"title": "A Paper Nobody Could Download", "journal": "Journal Of Nowhere", "abbr": "JN", "doi": "10.5555/nowhere", "pub_date": "1986-01-15"}
+        path = dl2.out_path(p)
+        assert not os.path.exists(os.path.dirname(path)) and not os.path.exists(os.path.join(dl2.PAPERS, "1986-01")), "working out a path makes no folder"
+        os.makedirs(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")); open(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal", "k.pdf"), "wb").write(b"%PDF")
+        os.makedirs(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal")); open(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal", ".DS_Store"), "wb").write(b"x")
+        assert dl2.prune_empty(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal", "gone.pdf")) == [os.path.join("1986-02", "Empty Journal")]   # (only .DS_Store: empty)
+        assert os.path.isdir(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")), "a month with something left in it stays"
+        os.makedirs(os.path.join(dl2.PAPERS, "_removed", "x", "y"))
+        assert dl2.prune_empty(os.path.join(dl2.PAPERS, "_removed", "x", "y")) == [] and os.path.isdir(os.path.join(dl2.PAPERS, "_removed", "x", "y")), "only month folders"
+        assert dl2.prune_empty(dl2.PAPERS) == [] and os.path.isdir(dl2.PAPERS)
+        os.remove(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal", "k.pdf"))
+        assert dl2.prune_empty(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")) == [os.path.join("1986-02", "Kept Journal"), "1986-02"] and not os.path.exists(os.path.join(dl2.PAPERS, "1986-02"))
+        shutil.rmtree(os.path.join(dl2.PAPERS, "_removed", "x"))
+    check("folders: a scan makes no month or journal folder for a paper it does not download, and a folder the app empties goes with its month", t_no_empty_folders)
+
     def t_watchlist():
         """Settings → Journals & interests: the shipped list, adding what your list lacks without touching yours, the two switches, and topics checked before they are written."""
         import watchlist as wl, re as _re

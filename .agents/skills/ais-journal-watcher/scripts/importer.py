@@ -209,6 +209,7 @@ def _file(p, data, note, after=None):
                 n += 1
             dest = "%s-%d%s" % (stem, n, ext)
         tmp = dest + ".tmp"
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, dest)
