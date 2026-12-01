@@ -3928,10 +3928,10 @@ print("OK")
             os.remove(os.path.join(importer.dl.ROOT, r_gone["file"]))
             assert importer.check_existing("", t_gone) == "", "a row without its PDF is not 'already in your library'"
             a_gone = importer.analyse_pdf(pdf(t_gone, salt="g1"), "g.pdf")
-            assert a_gone["existing"] == "", a_gone["existing"]
-            r_back = importer.confirm(a_gone["token"], {"title": t_gone, "source": "hand"})
-            assert not r_back.get("existing") and os.path.isfile(os.path.join(importer.dl.ROOT, r_back["file"])), r_back
-            assert sum(1 for r in importer.library_rows() if r["title"] == t_gone) == 1, "the row is updated, not doubled"
+            assert a_gone["existing"] == "" and a_gone["missing"] == r_gone["file"] and "PDF is missing" in a_gone["kind_hint"], a_gone
+            r_back = importer.confirm(a_gone["token"], {"title": t_gone, "source": "hand"})              # (no Replace ticked: the missing PDF goes back in its place all the same)
+            assert r_back["replaced"] and r_back["undo"] is None and r_back["file"] == r_gone["file"] and os.path.isfile(os.path.join(importer.dl.ROOT, r_gone["file"])), r_back
+            assert sum(1 for r in importer.library_rows() if r["title"] == t_gone) == 1, "the row is kept, not doubled"
 
             # --- the journal you confirmed is kept; a publisher's shared DOI prefix does not change it
             jf = lambda doi, cont, issn=(): importer.journal_for({"doi": doi, "container": cont, "issn": list(issn)})

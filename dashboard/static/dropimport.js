@@ -466,7 +466,7 @@ async function run({items, dest, summarize, tree, month, forgetMonth}) {
       if (r.existing && f.session) {                         // a paper you already had is not filed again, so its details were not written: it still gets its session, unless it has one
         try { const d0 = await api("/api/paper/details?file=" + encodeURIComponent(r.file)); if (!(d0.details || {}).session) await api("/api/paper/details", {file: r.file, fields: {session: f.session}}); } catch (e) { /* a book, or gone: nothing to note */ }
       }
-      res.push({name: f.name, file: r.file, title: r.title, existing: !!r.existing && !r.replaced, replaced: !!r.replaced, path: f.path || []});
+      res.push({name: f.name, file: r.file, title: r.title, existing: !!r.existing && !r.replaced, replaced: !!r.replaced, back: !!r.replaced && !r.undo, path: f.path || []});      // (back: its missing PDF was put back in its place)
     } catch (e) { res.push({name: f.name, error: e.message}); }
   }
   if (folderId && tree) {                      // the papers that came out of folders: into those folders (made inside the one you add to), or all into the one; one request
@@ -483,8 +483,8 @@ async function run({items, dest, summarize, tree, month, forgetMonth}) {
   const nsub = filed ? new Set(Object.entries(filed.where || {}).filter(([k]) => k).map(([, id]) => id)).size : 0;      // (two folders whose names are the same in their first 60 characters became one)
   const msg = (fileErr ? (ok.length ? `Added ${plural(ok.length, noun)} to your library, but not to “${fname}”: ${fileErr}` : "Nothing was added")
     : folderId ? (ok.length ? `Added ${plural(ok.length, noun)} to “${fname}”` + (nsub ? ` in ${plural(nsub, "folder")} inside it` : "") : "Nothing was added") : (isNew.length ? `Added ${plural(isNew.length, noun)} to your library` : "Nothing new to add")) +
-    (had.length ? ` · ${had.length} already in your library` : "") + (ok.some(r => r.replaced) ? ` · ${ok.filter(r => r.replaced).length} replaced` : "") + (bad.length ? ` · ${bad.length} failed` : "") + (left ? ` · stopped, ${left} left` : "");
-  const detail = res.map(r => `<li class="${r.error ? "bad" : r.existing ? "had" : "new"}"><span>${esc(r.title || r.name)}</span><small>${r.error ? esc(r.error) : r.replaced ? "its PDF was replaced (the old one is in the Bin)" : r.existing ? "already in your library" + (folderId ? " — added to the folder" : "") : "added"}</small></li>`).join("");
+    (had.length ? ` · ${had.length} already in your library` : "") + (ok.some(r => r.replaced && !r.back) ? ` · ${ok.filter(r => r.replaced && !r.back).length} replaced` : "") + (ok.some(r => r.back) ? ` · ${ok.filter(r => r.back).length} missing PDF${ok.filter(r => r.back).length === 1 ? "" : "s"} put back` : "") + (bad.length ? ` · ${bad.length} failed` : "") + (left ? ` · stopped, ${left} left` : "");
+  const detail = res.map(r => `<li class="${r.error ? "bad" : r.existing ? "had" : "new"}"><span>${esc(r.title || r.name)}</span><small>${r.error ? esc(r.error) : r.back ? "its missing PDF is back, with its notes and folders" : r.replaced ? "its PDF was replaced (the old one is in the Bin)" : r.existing ? "already in your library" + (folderId ? " — added to the folder" : "") : "added"}</small></li>`).join("");
   s.innerHTML = `<div class="di-msg"><b>${esc(msg)}</b></div>${bad.length ? `<ul class="di-det">${detail}</ul>` : `<ul class="di-det hide">${detail}</ul>`}
     <div class="row">${folderId && ok.length && !fileErr ? `<button class="btn small" data-di="open">Open folder</button><button class="btn small" data-di="undo">Undo</button>` : ""}<button class="btn small" data-di="det">Details</button><button class="btn small" data-di="x">Close</button></div>`;
   s.onclick = async e => {

@@ -177,6 +177,27 @@ def _existing(p):
     return None
 
 
+def _missing(p):
+    """Relative file path of this paper's library row when its PDF is not on disk (it never arrived through Dropbox, or went missing), else None. A PDF dropped for
+    such a paper is put back at that path (_replace), so its notes, highlights, summary, folders and reading status are with it again."""
+    import csv
+    idx = os.path.join(dl.PAPERS, "_index.csv")
+    rows = []
+    if os.path.exists(idx):
+        with open(idx, newline="", encoding="utf-8") as f:
+            rows = [r for r in csv.DictReader(f) if r.get("status") == "ok" and r.get("file")]
+    try:
+        import pipeline as pl
+        if os.path.realpath(pl.PAPERS) == os.path.realpath(dl.PAPERS):
+            rows += [r for r in pl.library() if r.get("file") and r.get("journal") != "Books"]
+    except Exception:  # noqa: BLE001
+        pass
+    for r in rows:
+        if _same({"doi": r.get("doi"), "title": r.get("title")}, p) and not os.path.exists(os.path.join(dl.ROOT, r["file"])) and r["file"].lower().endswith(".pdf"):
+            return r["file"]
+    return None
+
+
 def check_existing(doi, title):
     """Path of the paper in your library with this DOI / title, or "" (the review dialog asks again when you pick another record or edit the boxes)."""
     return _existing({"doi": clean_doi(doi) if str(doi or "").strip() else "", "title": title}) or ""
@@ -557,10 +578,13 @@ def analyse_pdf(data, filename="paper.pdf", use_ai=None):
             hint = "The PDF says it is %s." % ("an %s preprint" % info["venue"] if info["kind"] == "preprint" and info["venue"] in ("arXiv",) else "a %s working paper" % info["venue"].replace(" Working Papers", "") if info["kind"] == "preprint" and info["venue"] else
                                              "a preprint" if info["kind"] == "preprint" else "a conference paper" if info["kind"] == "conference" else "a " + (info["label"] or "report").lower())
     ex = _existing({"doi": top.get("doi"), "title": top.get("title")})
+    gone = "" if ex else (_missing({"doi": top.get("doi"), "title": top.get("title")}) or "")
+    if gone:                                             # (said first: it decides where the PDF goes)
+        hint = ("Your library lists this paper but its PDF is missing: this PDF will be put back in its place, with its notes and folders." + (" " + hint if hint else ""))
     return {"token": _stage(data), "name": filename, "pdf": {"title": guess, "dois": info["dois"], "pages": info["pages"], "scan": info["scan"], "kind": info["kind"], "venue": info["venue"], "label": info["label"],
                                                              "details": page_details(got, ai_note)},
             "candidates": cands, "pick": pick, "kind": kind or "journal", "kind_hint": hint,
-            "confidence": "none" if not cands else "high" if pick == 0 and _strong(cands[0]) and cands[0]["title_fits"] else "check", "existing": ex or ""}
+            "confidence": "none" if not cands else "high" if pick == 0 and _strong(cands[0]) and cands[0]["title_fits"] else "check", "existing": ex or "", "missing": gone}
 
 
 def _replace(ex, data, title, authors, det, f):
@@ -634,6 +658,8 @@ def confirm(token, fields):
             data = fh.read()
         p = _paper(meta, kind)
         ex = _existing(p) if f.get("replace") else None
+        if not ex:
+            ex = _missing(p)                             # your library has this paper but not its PDF: the PDF goes back in its place, with its notes and folders
         if ex:
             import books
             if books.is_book(ex):                        # (a book is never replaced from a paper drop: it is "already in your library")
