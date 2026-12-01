@@ -160,6 +160,7 @@ jobs:
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
+          name: Journal Watcher ${{ env.VERSION }}         # (the release's title: "Journal Watcher 1.4.5", not the tag "v1.4.5")
           body_path: body.md
           files: |
             app/dist/Journal Watcher.dmg
