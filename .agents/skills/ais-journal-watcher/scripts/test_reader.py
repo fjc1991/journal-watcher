@@ -9059,7 +9059,9 @@ print("OK")
                     self.send_response(404); self.end_headers(); return
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         STATE = {}
-        srv_ = ThreadingHTTPServer(("127.0.0.1", 0), OA); threading.Thread(target=srv_.serve_forever, daemon=True).start()
+        class OAServer(ThreadingHTTPServer):
+            request_queue_size = 64                   # (fill_abstracts asks 8 at once; with the default queue of 5 a busy Mac refused some, and their abstracts stayed empty)
+        srv_ = OAServer(("127.0.0.1", 0), OA); threading.Thread(target=srv_.serve_forever, daemon=True).start()
         old_url, old_key = os.environ.get("JW_OPENALEX_URL"), os.environ.get("OPENALEX_API_KEY")
         os.environ["JW_OPENALEX_URL"] = "http://127.0.0.1:%d/" % srv_.server_address[1]
         os.environ.pop("OPENALEX_API_KEY", None)
