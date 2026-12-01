@@ -318,7 +318,7 @@ async function pcClick(body, e) {
   else if (keep) { try { PC = await api("/api/library/check/keep", {file: keep.dataset.pcKeep}); paint(); } catch (er) { notifyError(er); } }
   else if (rm) {
     const r = (PC.results || []).find(x => x.file === rm.dataset.pcRm); if (!r) return;
-    if (!confirm(`Remove this PDF from your library?\n\n${r.title}\n\n${r.reason}\n\nThe PDF and its notes, highlights and summary are moved to Papers/_removed/ (nothing is deleted), and Journal Watcher downloads the paper again. The new file is checked the same way before it is kept.`)) return;
+    if (!confirm(`Remove this PDF from your library?\n\n${r.title}\n\n${r.reason}\n\nThe PDF and its notes, highlights and summary go to the Bin (Library › Bin), where you can put them back for 7 days, and Journal Watcher downloads the paper again. The new file is checked the same way before it is kept.`)) return;
     try { const x = await api("/api/library/check/remove", {file: rm.dataset.pcRm}); PC = x; paint(); toast(x.download ? "Moved aside. Downloading the paper again… watch it under Watch → Past runs." : "Moved aside. Download the paper again from its page."); window.dispatchEvent(new Event("jw-library-changed")); }
     catch (er) { notifyError(er); }
   }

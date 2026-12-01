@@ -341,7 +341,9 @@ def remove(file):
 
 
 def _remove(file):
-    """Take a PDF out of the library without deleting anything: the PDF and its notes, summary, card and skim files move to Papers/_removed/<time>/ (same sub-folders),
+    """Take a PDF out of the library into the Bin: the PDF and its notes, summary, card and skim files move to Papers/_removed/deleted-<time>-<id>/ (same sub-folders) with
+    the Bin's record (deletion.py), so the Bin lists it, puts it back if the check was wrong, and lets it go after its days like anything else you delete (a folder
+    named only by its time, as before 1.4.6, was never listed nor let go),
     and its row in Papers/_index.csv becomes status "removed" (so the library no longer lists it and a download can try again). Returns the row's data for a new download
     ({title, doi, authors, journal, date}) and where the files went."""
     import download as dl                                  # (INDEX_COLS; imported here: download imports this module)
@@ -361,8 +363,10 @@ def _remove(file):
     row = mine[0]
     import kinds
     side = kinds.read_sidecar(pdf, dl.index_key(row))             # (its kind goes with the new download)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    dest_root = os.path.join(base, "_removed", stamp)
+    import deletion                                               # (the Bin; imported here: it imports download, which imports this module)
+    was = dict(row)                                               # (the row as it was: what the Bin puts back)
+    token = deletion._token("deleted")
+    dest_root = os.path.join(base, "_removed", token)
     moves = []
     for src in [pdf] + ns.sidecars(pdf):
         rel = os.path.relpath(src, base)
@@ -375,6 +379,12 @@ def _remove(file):
         shutil.move(src, dst)
         moved.append(os.path.relpath(dst, root))
     dl.prune_empty(pdf)                                           # (its month and journal folders, if it was the last thing in them)
+    try:
+        with open(os.path.join(dest_root, "_undo.json"), "w", encoding="utf-8") as f:
+            json.dump({"token": token, "file": file, "title": row.get("title") or "", "kind": "paper", "when": time.time(), "keep": deletion.KEEP_DAYS, "row": was,
+                       "folders": [], "state": None, "files": [os.path.relpath(dst, os.path.join(base, "_removed", token)) for _, dst in moves], "why": "Check my PDFs"}, f, ensure_ascii=False)
+    except OSError:
+        pass                                                      # (the files are kept all the same; the Bin does not list them)
     try:
         import diaglog
         diaglog.event("pdfcheck.removed", file=os.path.relpath(pdf, root), moved_to=moved[:1])

@@ -8756,13 +8756,15 @@ print("OK")
             rows = list(csv.DictReader(open(os.path.join(root, "Papers", "_index.csv"))))
             r = [x for x in rows if x["doi"] == "10.1287/mnsc.2024.0002"][0]
             assert r["status"] == "removed" and r["file"] == "" and "kept in Papers/_removed/" in r["note"] and [x for x in rows if x["doi"] == ID_D][0]["status"] == "ok", rows
+            und = json.load(open(os.path.join(os.path.dirname(moved[0]).split("/Papers/_removed/")[0], "Papers", "_removed", moved[0].split("/Papers/_removed/")[1].split("/")[0], "_undo.json")))
+            assert und["kind"] == "paper" and und["row"]["status"] == "ok" and und["row"]["file"] == rel("wrong.pdf") and und["keep"] == 7 and len(und["files"]) == 4, und      # the Bin's record: listed, put back, let go after 7 days
             assert sorted(x["file"].split("/")[-1] for x in idt.audit()) == ["outside.pdf", "right.pdf"]        # the library has forgotten it (the planted row is still there, untouched)
         finally:
             paths.ROOT, paths.PAPERS, idt.KEPT = saved
             os.unlink(root); shutil.rmtree(real, ignore_errors=True)
 
     check("identity audit: lists the PDFs in a library that are not the paper they are filed under (worst first), changes nothing", t_identity_audit)
-    check("check my PDFs: a PDF you marked as right is not read again until it changes; a wrong one is moved aside with its notes, summary and card (never deleted) and the library forgets it; anything outside the library is refused", t_identity_remove)
+    check("check my PDFs: a PDF you marked as right is not read again until it changes; a wrong one goes to the Bin with its notes, summary and card (put back from there, let go after 7 days) and the library forgets it; anything outside the library is refused", t_identity_remove)
 
     def t_link_follow():
         from playwright.sync_api import sync_playwright
