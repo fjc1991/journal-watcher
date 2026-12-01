@@ -107,7 +107,7 @@ def _lines(page, n):
                     prev = s
                     raised = (s.get("flags", 0) & 1 or s["size"] < 0.8 * main) and len(t) <= 12 and MARK.match(t)
                     if raised and text.strip():
-                        sups.append((len(text.rstrip()), re.sub(r"\s+", "", t).strip(",;")))
+                        sups.append((len(_sp(text)), re.sub(r"\s+", "", t).strip(",;")))      # (a position in the text as _sp leaves it below: runs of spaces become one)
                     else:
                         text += t
                 text = text.replace(" ", " ")
@@ -205,6 +205,7 @@ def _split_names(line):
     if len(text) > 400 or len(re.findall(r"\d", text)) > 12 or re.search(r"\d{3,}", text):      # (names carry marks of one or two digits; a row of numbers is no list of names)
         return []
     def back(at):                                        # ("Ann Lee,¹ Bob Ray": the mark belongs before the comma)
+        at = min(at, len(line.text))                     # (never past the end of the line, whoever built it)
         while at > 0 and line.text[at - 1] in ",; ":
             at -= 1
         return at

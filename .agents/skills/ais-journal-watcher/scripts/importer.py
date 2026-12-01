@@ -167,8 +167,8 @@ def _existing(p):
         import pipeline as pl
         if os.path.realpath(pl.PAPERS) == os.path.realpath(dl.PAPERS):
             for r in pl.library():
-                if r.get("file") and r.get("journal") != "Books" and _same({"doi": r.get("doi"), "title": r.get("title")}, p):
-                    return r["file"]
+                if r.get("file") and r.get("journal") != "Books" and _same({"doi": r.get("doi"), "title": r.get("title")}, p) and os.path.exists(os.path.join(dl.ROOT, r["file"])):
+                    return r["file"]                   # (as above: a row whose PDF is gone is not a copy you have, so a drop files the PDF again in its place)
     except Exception:  # noqa: BLE001
         pass
     return None
