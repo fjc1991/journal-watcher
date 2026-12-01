@@ -9,6 +9,7 @@ JSON API; live progress is pushed to the page with Server-Sent Events
 profile. Reader requests (notes, AI) run in their own request threads, outside
 that lock, so reading never waits for a download.
 """
+import atexit
 import importlib.util
 import json
 import mimetypes
@@ -163,8 +164,27 @@ class Jobs:
             self.thread.start()
             return True
 
+    def _job_log(self, what, run, t0, cost0):
+        """A scan, search or download job in the log (Logs/<computer>/…): what it was, and when it ends how it went and what it found."""
+        try:
+            f = {"job": self.kind}
+            if run is not None:
+                f.update(run=run.id, scan=run.kind, params=run.params)
+                if what == "job.end":
+                    ps = list(run.papers.values())
+                    f.update(status=run.status, seconds=round(time.time() - t0, 1), papers=len(run.order), cost=round(run.usage.cost() - cost0, 4),
+                             download=sum(1 for p in ps if p.get("verdict") == "download"), borderline=sum(1 for p in ps if p.get("verdict") == "borderline"),
+                             downloaded=sum(1 for p in ps if p.get("dl_status") == "ok"), errors=run.errors[-5:])
+            elif what == "job.end":
+                f.update(seconds=round(time.time() - t0, 1), stopped=self.stop.is_set())
+            diaglog.event(what, **f)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _wrap(self, fn):
         run = self.run
+        t0, cost0 = time.time(), (run.usage.cost() if run is not None else 0.0)
+        self._job_log("job.start", run, t0, cost0)
         try:
             if run is not None:
                 run.status = "running"
@@ -183,6 +203,7 @@ class Jobs:
                 run.stage = "ready"
                 pl.mark_downloaded(run)
                 run.save(force=True)
+            self._job_log("job.end", run, t0, cost0)
             HUB.emit("job", {"busy": False, "kind": self.kind,
                              "run": run.to_dict(full=False) if run else None})
             if self.kind == "download" and indexer:
@@ -599,10 +620,35 @@ class Handler(BaseHTTPRequestHandler):
         self._answered = True                       # (an answer has begun: a later error cannot be sent as JSON any more)
         super().send_response(code, message)
 
+    QUIET = ("/api/events", "/api/activity", "/api/sync/status", "/api/update", "/favicon.ico")      # asked by the page by itself, every few seconds or minutes: not logged
+
+    def send_response(self, code, message=None):
+        self._status = code
+        super().send_response(code, message)
+
+    def _log_request(self, t0):
+        """One line per thing you did in the page (Logs/<computer>/…): method, path, status, time taken and the paper or folder it was about. Never a request's body
+        (it can hold your notes); not the page's own polling, its static files or the PDF's bytes (/files/: opening a paper is logged as /api/doc)."""
+        try:
+            u = urllib.parse.urlsplit(self.path or "")
+            if u.path in self.QUIET or u.path == "/" or u.path.startswith(("/static/", "/files/")) or not u.path.startswith("/api/"):
+                return
+            q = {k: v[0][:300] for k, v in urllib.parse.parse_qs(u.query).items() if v}
+            diaglog.event("request", method=self.command, path=u.path[:200], status=getattr(self, "_status", None), ms=round(1000 * (time.time() - t0)), **({"query": q} if q else {}))
+        except Exception:  # noqa: BLE001
+            pass
+
     def guarded(self, fn):
         """Run a request. An error nobody caught is answered as JSON with status 500 (and printed), so the page can say what happened instead of
-        "can't reach the dashboard"; the connection used to be dropped without an answer."""
-        self._answered = False
+        "can't reach the dashboard"; the connection used to be dropped without an answer. Each request is noted in the log (_log_request)."""
+        self._answered, self._status = False, None       # (one handler serves a connection's requests one after another)
+        t0 = time.time()
+        try:
+            return self._guarded(fn)
+        finally:
+            self._log_request(t0)
+
+    def _guarded(self, fn):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
@@ -2475,6 +2521,8 @@ def start(port=8765, quiet=False):
     updater.start_background()
     threading.Thread(target=lambda: ac.backfill(pl.library()), daemon=True).start()   # authors the feeds left out (a few Crossref lookups, once)
     diaglog.event("start", version=updater.version() if updater else "?", data_folder=paths.ROOT, this_computer=paths.LOCAL, port=port)
+    _started = time.time()
+    atexit.register(lambda: diaglog.event("stop", minutes=round((time.time() - _started) / 60, 1)))       # (a quit; a crash or a forced quit leaves no "stop": the next "start" shows it)
     threading.Thread(target=diaglog.check_library, daemon=True, name="diag-library").start()     # (the library rows whose PDF is not on this computer, noted once)
     threading.Thread(target=_daily_snapshot, daemon=True).start()                     # your notes, folders, index and settings, kept once a day on this computer
     if indexer:

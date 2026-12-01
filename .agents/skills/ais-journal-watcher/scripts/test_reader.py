@@ -6598,6 +6598,30 @@ print("OK")
         shutil.rmtree(os.path.join(dl2.PAPERS, "_removed", "x"))
     check("folders: a scan makes no month or journal folder for a paper it does not download, and a folder the app empties goes with its month", t_no_empty_folders)
 
+    def t_shared_log():
+        """Each computer writes what it does into the data folder too (Logs/<computer name> (<id>)/<YYYY-MM>.jsonl), so the computers sharing a library through
+        Dropbox can each read what every one of them did; each line names the computer and the version, and a key is never written."""
+        import time, diaglog as dg, syncinfo as si, activity as act, glob as gl
+        ROOT = paths.ROOT
+        me = si.me()
+        dg.event("test.shared", file="Papers/2026-12/x.pdf", note="sk-ant-" + "a" * 20)
+        j = act.start("card", "Card · A shared-log test"); j.cost = 0.0123; j.finish("done")
+        d = dg.shared_dir()
+        assert os.path.basename(d) == "%s (%s)" % (dg._whoami()["folder"].rsplit(" (", 1)[0], me["id"][:6]) and os.path.dirname(d) == os.path.join(ROOT, "Logs"), d
+        f = os.path.join(d, time.strftime("%Y-%m") + ".jsonl")
+        lines = [json.loads(x) for x in open(f, encoding="utf-8")]
+        mine = [x for x in lines if x["kind"] == "test.shared"][-1]
+        assert mine["computer_id"] == me["id"][:8] and mine["computer"] == me["name"] and mine["version"] and mine["note"] == "[a key, not logged]", mine
+        job = [x for x in lines if x["kind"] == "ai.job" and x.get("label") == "Card · A shared-log test"][-1]
+        assert job["cost"] == 0.0123 and job["status"] == "done", job
+        assert os.path.exists(os.path.join(ROOT, "Logs", "README.txt")) and gl.glob(os.path.join(ROOT, "Logs", "*", "*.jsonl"))
+        os.environ["JW_SHARED_LOG"] = "0"
+        try:
+            n = len(open(f, encoding="utf-8").readlines()); dg.event("test.off"); assert len(open(f, encoding="utf-8").readlines()) == n, "JW_SHARED_LOG=0 turns it off"
+        finally:
+            os.environ.pop("JW_SHARED_LOG", None)
+    check("log: what each computer does is also written into the data folder (Logs/<computer>/<month>.jsonl), one writer per file, with the computer and version, keys masked", t_shared_log)
+
     def t_watchlist():
         """Settings → Journals & interests: the shipped list, adding what your list lacks without touching yours, the two switches, and topics checked before they are written."""
         import watchlist as wl, re as _re

@@ -88,6 +88,12 @@ class Job:
         if _cur.get() is self:
             _cur.set(None)
         self.push(force=True)
+        try:
+            import diaglog
+            diaglog.event("ai.job", job=self.kind, label=self.label[:160], status=self.status, seconds=round(self.ended - self.started, 1), cost=round(self.cost, 5),
+                          chars=self.chars, done=self.done, total=self.total, error=self.error[:200], scope=self.scope)
+        except Exception:  # noqa: BLE001
+            pass
         with _lock:
             old = [k for k, j in _jobs.items() if j.ended]
             for k in old[:-KEEP]:

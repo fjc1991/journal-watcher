@@ -34,6 +34,83 @@ def path():
     return os.path.join(paths.LOCAL, "diagnostics.log")
 
 
+# ---------------------------------------------------------------- the shared log: Logs/<computer>/<YYYY-MM>.jsonl in the data folder
+# Every line of the log above is also written into the data folder, so that what each computer did can be read from any of them (the library is shared through
+# Dropbox). Each computer writes only its own files (one per month), so two computers never write the same file and Dropbox never makes a conflicted copy.
+# Each line names the computer and the version. JW_SHARED_LOG=0 turns it off (a test that does not want it).
+SHARED_DIR = "Logs"
+SHARED_PART = 20_000_000             # a month's file past this size goes on in "<YYYY-MM>.2.jsonl", then .3 …
+_who = {}
+README = """What Journal Watcher did, on each computer that uses this library.
+
+One folder per computer (its name, then the start of its id), one file per month. Each line is one event, as JSON:
+  t            when, on that computer's clock (local time)
+  kind         what happened: start, stop, request (a page asked the app for something: method, path, status, ms, the paper),
+               import.pdf, index.row, bin.delete, folder.pruned, scan.start, scan.end, ai.job (with its cost), library.check, error (with a trace) …
+  computer     the computer's name (Settings) and computer_id, its id; version, the app's version
+
+Only the computer named in a folder writes into it, so Dropbox never makes conflicted copies here.
+The same lines are also kept on each computer (Settings > About & updates > Copy diagnostics).
+Nothing in these files is sent anywhere by the app. API keys are never written (a value that looks like one is masked).
+"""
+
+
+def _whoami():
+    if not _who:
+        try:
+            import syncinfo
+            me = syncinfo.me()
+        except Exception:  # noqa: BLE001
+            me = {"id": "", "name": platform.node().split(".")[0] or "This computer"}
+        try:
+            import updater
+            version = updater.version()
+        except Exception:  # noqa: BLE001
+            version = "?"
+        name = re.sub(r"[^\w .()&'+-]+", "", str(me.get("name") or "")).strip()[:40] or "This computer"
+        _who.update(name=str(me.get("name") or name), id=str(me.get("id") or "")[:8], version=version,
+                    folder="%s (%s)" % (name, str(me.get("id") or "")[:6]) if me.get("id") else name)
+    return _who
+
+
+def shared_dir():
+    """This computer's folder of the shared log (it may not exist yet)."""
+    return os.path.join(paths.ROOT, SHARED_DIR, _whoami()["folder"])
+
+
+def _shared_file():
+    d = shared_dir()
+    base = os.path.join(d, time.strftime("%Y-%m"))
+    p, n = base + ".jsonl", 1
+    while True:
+        try:
+            if os.path.getsize(p) <= SHARED_PART:
+                return p
+        except OSError:
+            return p
+        n += 1
+        p = "%s.%d.jsonl" % (base, n)
+
+
+def _write_shared(rec):
+    if os.environ.get("JW_SHARED_LOG", "1") == "0":
+        return
+    try:
+        w = _whoami()
+        line = json.dumps({**rec, "computer": w["name"], "computer_id": w["id"], "version": w["version"]}, ensure_ascii=False)
+        p = _shared_file()
+        if not os.path.isdir(os.path.dirname(p)):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            readme = os.path.join(paths.ROOT, SHARED_DIR, "README.txt")
+            if not os.path.exists(readme):
+                with open(readme, "w", encoding="utf-8") as f:
+                    f.write(README)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _clean(v):
     if isinstance(v, (int, float, bool)) or v is None:
         return v
@@ -47,8 +124,8 @@ def _clean(v):
 def event(what, **fields):
     """Write one line: {"t", "kind": what, fields…} (a field may not be called t or kind). Never raises."""
     try:
-        line = json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": str(what)[:60], **{str(k)[:40]: _clean(v) for k, v in fields.items() if k not in ("t", "kind")}},
-                          ensure_ascii=False)
+        rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": str(what)[:60], **{str(k)[:40]: _clean(v) for k, v in fields.items() if k not in ("t", "kind")}}
+        line = json.dumps(rec, ensure_ascii=False)
         p = path()
         with _lock:
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -65,6 +142,7 @@ def event(what, **fields):
                     pass
                 with open(p, "a", encoding="utf-8") as f:
                     f.write(line + "\n")
+                _write_shared(rec)                     # (under the same lock: this computer's processes append one line at a time)
     except Exception:  # noqa: BLE001
         pass
 
@@ -94,7 +172,7 @@ def text(limit=600_000):
         version = updater.version()
     except Exception:  # noqa: BLE001
         version = "?"
-    head = ["Journal Watcher diagnostics (made on this computer; nothing in it was sent anywhere)",
+    head = ["Journal Watcher diagnostics (made on this computer; nothing in it was sent anywhere; the same lines are in the data folder's %s/ folder)" % SHARED_DIR,
             "version: %s" % version,
             "data folder: %s" % paths.ROOT,
             "this computer's folder: %s" % paths.LOCAL,
