@@ -2444,6 +2444,19 @@ print("JSON" + json.dumps(out))
           "with its reason, the rows whose PDF is not on this computer, an error inside a request; a key-like value is masked, the file is cut at its limit, and "
           "Copy diagnostics starts with the version and the data folder", t_diaglog)
 
+    def t_release_name():
+        """The release the workflow publishes is called "Journal Watcher <version>" (the name the releases page shows), not after the tag."""
+        wf = open(os.path.join(HERE, "..", "..", "..", "..", ".github", "workflows", "release.yml"), encoding="utf-8").read()
+        mac = wf.split("\n  mac:", 1)[1]
+        pub = mac.split("- name: Publish the release", 1)[1]
+        pub = pub.split("\n      - name:", 1)[0]
+        assert "softprops/action-gh-release" in pub, pub
+        names = re.findall(r"^\s+name:\s*(.+?)\s*(?:#.*)?$", pub, re.M)
+        assert names == ["Journal Watcher ${{ env.VERSION }}"], names
+        before = mac.split("- name: Publish the release", 1)[0]
+        assert 'echo "VERSION=$VERSION" >> "$GITHUB_ENV"' in before, "VERSION is not set in the job that publishes"
+    check("the release is published as 'Journal Watcher <version>', the name the releases page uses, and the version it names is set in the same job", t_release_name)
+
     def t_delete_items():
         """What you added can be deleted: a paper or a book is deleted for good (files, notes, summary, card, search index, folders, reading status) and stays out of
         later runs, adding it yourself brings it back, a past run's record can be deleted, and an API key can be removed from this computer."""
