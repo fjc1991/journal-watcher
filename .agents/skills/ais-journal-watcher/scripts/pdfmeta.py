@@ -34,6 +34,7 @@ finland austria belgium ireland portugal greece turkey poland russia egypt niger
 indonesia malaysia thailand vietnam philippines zealand states kingdom united hong kong new york san francisco los angeles saint st city republic province state county
 north south east west central upon the of and carolina dakota virginia hampshire jersey island islands rhode britain england scotland wales europe asia africa america
 texas california florida ohio michigan illinois london paris berlin tokyo beijing shanghai seoul sydney toronto boston chicago""".split())
+PLACE_GLUE = {"the", "of", "and", "upon"}            # in PLACES for names such as "Isle of Man", but on their own they say nothing ("The bulk of the work…" is no place)
 PARTICLES = set("van von de der den del della di da dos das du la le el al bin ibn ben ter ten zu y e".split())
 NOT_NAMES = set("""the a an of for and in on at to by with from paper papers research working draft abstract version preliminary submitted submission proceedings conference workshop
 journal review article study evidence introduction keywords university department school college institute this is are do not please cite quote circulate
@@ -285,7 +286,7 @@ def email_fits(email, name):
 
 def _is_place(s):
     toks = [t for t in re.split(r"[,\s]+", _fold(s)) if t]
-    return bool(toks) and len(s) <= 60 and not DATED.search(s) and not AFFIL.search(s) and ("," in s or any(t in PLACES for t in toks)) and not EMAIL.search(s) and not re.search(r"\d{3,}", s.replace(" ", "")[:2])
+    return bool(toks) and len(s) <= 60 and not DATED.search(s) and not AFFIL.search(s) and ("," in s or any(t in PLACES and t not in PLACE_GLUE for t in toks)) and not EMAIL.search(s) and not re.search(r"\d{3,}", s.replace(" ", "")[:2])
 
 
 def _front(lines, height, width):
@@ -297,6 +298,8 @@ def _front(lines, height, width):
     tl = [l for l in top if l.size >= big - 0.6]
     if len(tl) > 6:                                     # (the whole page is one size: no title stands out)
         return "", []
+    if any(l.bold for l in tl) and not all(l.bold for l in tl):
+        tl = [l for l in tl if l.bold]                  # a bold title with its byline or a footnote in the same size: the bold lines are the title (the rest is read below it)
     first = tl[0]
     tl = [l for l in tl if l.y0 - first.y0 < 6 * big * max(1, len(tl))]
     title = _sp(" ".join(l.text for l in tl))
@@ -395,8 +398,8 @@ def _authors(zone, width):
         if owner is None:
             continue
         kind = "affiliation" if AFFIL.search(text) else "place" if _is_place(text) else ""
-        if not kind:                                     # the first short line under a name, with no word that says what it is ("Stanford & NBER", "OpenAI")
-            plain = not DATED.search(text) and not YEAR.search(text) and not re.search(r"[.!?:]$", text) and len(text) <= 60 and len(text.split()) <= 7 and not PAPER_TYPE.match(text)
+        if not kind:                                     # the first short line under a name, with no word that says what it is ("Stanford & NBER", "OpenAI"); it starts with a capital (not a sentence running on from above)
+            plain = text[:1].isupper() and not DATED.search(text) and not YEAR.search(text) and not re.search(r"[.!?:]$", text) and len(text) <= 60 and len(text.split()) <= 7 and not PAPER_TYPE.match(text)
             kind = "affiliation" if plain and not is_name(text) and not owner[0]["affiliation"] and not owner[0]["place"] and not any(t in NOT_NAMES - {"of", "and", "for", "the", "at", "in"} for t in _fold(text).split()) else ""
         if not kind or len(text) > 160:
             continue

@@ -3922,6 +3922,16 @@ print("OK")
             assert importer.check_existing("10.5555/new-doi", t_nodoi), "a paper filed without a DOI is found once Crossref supplies one"
             assert importer.check_existing("10.5555/other", t_doi) == "", "a different DOI is a different paper"
             assert importer.check_existing("", "No Such Paper In The Library At All") == ""
+            # --- a row whose PDF has gone is not a copy you have: the next drop files the PDF again in its place (the 76 WITS rows of 26 Nov 2026, whose session folders then pointed at nothing)
+            t_gone = "A Paper Whose PDF Went Missing After It Was Filed"
+            r_gone = importer.confirm(importer.analyse_pdf(pdf(t_gone, salt="g1"), "g.pdf")["token"], {"title": t_gone, "source": "hand"})
+            os.remove(os.path.join(importer.dl.ROOT, r_gone["file"]))
+            assert importer.check_existing("", t_gone) == "", "a row without its PDF is not 'already in your library'"
+            a_gone = importer.analyse_pdf(pdf(t_gone, salt="g1"), "g.pdf")
+            assert a_gone["existing"] == "", a_gone["existing"]
+            r_back = importer.confirm(a_gone["token"], {"title": t_gone, "source": "hand"})
+            assert not r_back.get("existing") and os.path.isfile(os.path.join(importer.dl.ROOT, r_back["file"])), r_back
+            assert sum(1 for r in importer.library_rows() if r["title"] == t_gone) == 1, "the row is updated, not doubled"
 
             # --- the journal you confirmed is kept; a publisher's shared DOI prefix does not change it
             jf = lambda doi, cont, issn=(): importer.journal_for({"doi": doi, "container": cont, "issn": list(issn)})
@@ -6503,6 +6513,70 @@ print("OK")
     check("a paper's details from its own first page: the authors in reading order with affiliation, place and address, the conference and year in the footer (not one only mentioned), the kind of submission, abstract and keywords; "
           "the file's own author field is not used; the AI is asked only when the rules are not sure, only when it is switched on, and cannot add what the page does not print; details are kept beside the PDF, survive a change "
           "of type, and a corrected title or author list is shown without rewriting what names the paper in the index", t_pdfmeta)
+
+    def t_titles_read_and_matched():
+        """WITS 2026 (1 Dec 2026): the title in a PDF's metadata used even when the page does not print it ("12plus3minus7…" from LaTeX, "WITS_2026_submission_final");
+        short words ("on", "a") and the byline in the page's headline; a Crossref record whose title is only inside the PDF's ("Epistemic Warrant" for "Epistemic Warrant
+        for LLM Recommendations") or another paper's preselected; a footnote taken for a place; author marks measured before the spaces were collapsed (IndexError)."""
+        import pymupdf, importer as im, identity as idn, pdfmeta as pm
+        filler = "We study how people decide whether to rely on a recommendation when the evidence behind it cannot be checked. " * 30
+
+        def paper(meta_title, words, byline, more=()):
+            d = pymupdf.open(); d.set_metadata({"title": meta_title}); pg = d.new_page(width=612, height=792); x = 72
+            for w in words:                                      # each word its own span, as some LaTeX output is
+                pg.insert_text((x, 80), w, fontsize=14, fontname="hebo"); x += 9 * len(w) + 6
+            pg.insert_text((72, 104), byline, fontsize=14, fontname="helv")
+            for k, t in enumerate(more):
+                pg.insert_text((72, 128 + 20 * k), t, fontsize=14, fontname="hebo")
+            pg.insert_textbox(pymupdf.Rect(72, 200, 540, 760), filler, fontsize=10)
+            for _ in range(40):
+                d.new_page().insert_textbox(pymupdf.Rect(60, 60, 540, 780), "\n".join(os.urandom(20).hex() for _ in range(60)), fontsize=8)
+            data = d.tobytes(); d.close(); return data
+        T = "Recommending on a Data Diet"
+        data = paper("12plus3minus7plus36.5plus3.5minus" + T, T.split(), "Ann Lee, Bob Ray", more=["Abstract"])
+        assert idn.read_pdf(data)["headline"] == T, idn.read_pdf(data)["headline"]          # short words kept; the regular byline and a bold "Abstract" left out
+        assert im._read(data)["title"] == T, im._read(data)["title"]                          # the metadata title is not printed on the page: not used
+        good = paper(T + " for Privacy", (T + " for Privacy").split(), "Ann Lee")
+        assert im._read(good)["title"] == T + " for Privacy"                                   # a metadata title the page prints is still used
+        assert im._pick_title("", "", "", "") == "" and im._pick_title("Scan Title Here", "", "", "") == "Scan Title Here"
+
+        fits = [("Epistemic Warrant", "Epistemic Warrant for LLM Recommendations", False),
+                ("Measuring Firm-Level Adoption of Generative AI in Switzerland", "Measuring Firm-Level AI Adoption from SEC Filings: An LLM-Based Design Artifact", False),
+                ("From Model Explanation to Data Misinterpretation: Uncovering the Pitfalls", "From Model Explanation to Data Misinterpretation: A Cautionary Analysis", True),
+                ("The Impact of Generative AI on Skill Demand", "The Impact of Generative AI on Skill Demand: Evidence from Job Postings", True),
+                ("Sharing the Spotlight", "Sharing the Spotlight: The Impact of Credit Systems on Online Creator Collaboration", False),
+                ("Generative AI: Evidence from Firms", "Generative AI: Evidence from Workers", False), ("Any Title At All", "", True)]
+        for rec, pdf_t, want in fits:
+            assert im.title_fits(rec, pdf_t) is want, (rec, pdf_t, want)
+
+        orig = (im.crossref_search, im.crossref_meta)
+        try:                                                      # a record whose title is only part of the PDF's is listed, not preselected, and the dialog says why
+            im.crossref_meta = lambda d: None
+            im.crossref_search = lambda t, rows=4, strict=False: [{"title": "Recommending on", "authors": [], "doi": "10.5555/short", "type": "book-chapter", "pub_date": "2012"}]
+            a = im.analyse_pdf(data, "x.pdf", use_ai=False)
+            assert a["candidates"] and a["candidates"][0]["verdict"] != "mismatch" and a["pick"] == -1 and a["confidence"] == "check", a
+            assert "not this PDF's title" in a["kind_hint"], a["kind_hint"]
+            im.discard([a["token"]])
+            im.crossref_search = lambda t, rows=4, strict=False: [{"title": T, "authors": ["Ann Lee", "Bob Ray"], "doi": "10.5555/same", "type": "journal-article", "pub_date": "2024"}]
+            a = im.analyse_pdf(data, "x.pdf", use_ai=False)
+            assert a["pick"] == 0 and a["candidates"][0]["title_fits"], a                  # the record that is the paper is still preselected
+            im.discard([a["token"]])
+        finally:
+            im.crossref_search, im.crossref_meta = orig
+
+        assert not pm._is_place("*The bulk of the work was done by a student.") and pm._is_place("Lisbon, Portugal") and pm._is_place("United Kingdom")
+        line = pm._Line(0, 0, 100, 10, 10, False, "Ann Lee Bob Ray", [(4, "1"), (99, "2")], 0)        # a mark set past the end of the line: no IndexError
+        pm._split_names(line)
+        d = pymupdf.open(); pg = d.new_page(); tw = pymupdf.TextWriter(pg.rect); hv = pymupdf.Font("helv")
+        for t, size, dy in (("Ann  Lee", 12, 0), ("1", 7, -4), ("  Bob   Ray", 12, 4), ("2", 7, -4)):     # runs of spaces before each raised mark, on one line
+            x, y = tw.last_point if t != "Ann  Lee" else (72, 100)
+            tw.append((x, y + dy), t, font=hv, fontsize=size)
+        tw.write_text(pg)
+        ln = [l for l in pm._lines(pg, 0) if "Lee" in l.text][0]
+        assert ln.text == "Ann Lee Bob Ray" and [a for a, _ in ln.sups] == [7, 15], (ln.text, ln.sups)      # each mark right after its name in the cleaned text
+        d.close()
+    check("titles: the metadata title only when the page prints it; the headline keeps short words and leaves out the byline and 'Abstract'; a Crossref record is preselected only if its title is the PDF's; "
+          "a footnote is no place; author marks are placed in the cleaned line (no IndexError)", t_titles_read_and_matched)
 
     def t_watchlist():
         """Settings → Journals & interests: the shipped list, adding what your list lacks without touching yours, the two switches, and topics checked before they are written."""

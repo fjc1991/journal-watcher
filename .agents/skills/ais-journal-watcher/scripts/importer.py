@@ -135,6 +135,9 @@ def journal_for(meta, kind="journal"):
     return name, kinds.venue_abbr(name, kind, taken)
 
 
+TITLE_FIT = 0.8            # share of content words two titles must have in common (of all the words in either) to be the same title
+
+
 def _paper(meta, kind="journal"):
     name, abbr = journal_for(meta, kind)
     pd = meta.get("pub_date") or ""
@@ -428,7 +431,7 @@ def _read(data):
             d = m.group(1).rstrip(".,;)]")
             if d.lower() not in seen:
                 seen.add(d.lower()); dois.append(d)
-    title = r["meta_title"] if len(r["meta_title"]) >= 8 and not r["meta_title"].lower().endswith((".pdf", ".docx", ".tex", ".doc")) else r["headline"]
+    meta_title = r["meta_title"] if len(r["meta_title"]) >= 8 and not r["meta_title"].lower().endswith((".pdf", ".docx", ".tex", ".doc")) else ""
     first = ""
     try:
         import pymupdf
@@ -442,8 +445,32 @@ def _read(data):
     got = pdfmeta.read(data)                        # what the first page prints: the authors with their affiliations, the conference in the footer…
     if kind is None and got["kind"]:
         kind, venue = got["kind"], got["venue"]
-    return {"dois": dois[:4], "title": re.sub(r"\s+", " ", title or got["title"] or "").strip(), "pages": r["pages_read"], "scan": bool(r["pages_read"] and r["scans"] * 2 >= r["pages_read"] and r["words"] < 60),
+    title = _pick_title(meta_title, got["title"], r["headline"], first)
+    return {"dois": dois[:4], "title": re.sub(r"\s+", " ", title or "").strip(), "pages": r["pages_read"], "scan": bool(r["pages_read"] and r["scans"] * 2 >= r["pages_read"] and r["words"] < 60),
             "kind": kind, "venue": venue, "label": label, "got": got}
+
+
+def _pick_title(meta_title, layout_title, headline, first_page):
+    """The PDF's title. The title embedded in the file's metadata is used only when the first page prints it: it is often something else ("Microsoft Word -
+    draft3", or LaTeX spacing such as "12plus3minus7…" that hyperref copied in front of the title). Otherwise the page's largest text, then the title read from the
+    page's layout (pdfmeta); the metadata title only when the page gives nothing (a scan)."""
+    if meta_title and first_page and identity.title_score(meta_title, first_page) >= identity.TITLE_FULL:
+        return meta_title
+    return headline or layout_title or meta_title
+
+
+def title_fits(record_title, pdf_title):
+    """Is record_title the title the PDF prints, not merely a title whose words are in it? The same content words, or the same main title (long enough
+    to identify a paper) with or without a subtitle. "Epistemic Warrant" (a book chapter) is in "Epistemic Warrant for LLM Recommendations" but is not its title. True when
+    either title is unknown: there is nothing to tell them apart."""
+    a, b = set(identity.content_words(pdf_title or "")), set(identity.content_words(record_title or ""))
+    if not a or not b or a == b:
+        return True
+    for x, y in ((pdf_title, record_title), (record_title, pdf_title)):
+        main = identity.main_title(x)
+        if main != x and identity.squash(main) == identity.squash(identity.main_title(y)) and not identity.is_short(main):
+            return True                                # (one without its subtitle, or both with the same main title and another subtitle: a version of the same work)
+    return len(a & b) / len(a | b) >= TITLE_FIT
 
 
 def page_details(got, note=""):
@@ -507,8 +534,13 @@ def analyse_pdf(data, filename="paper.pdf", use_ai=None):
             info["kind"], info["venue"] = got["kind"], got["venue"]
         if not guess_from_pdf and got.get("title"):
             guess = got["title"]
-    pick = 0 if cands and cands[0]["verdict"] != "mismatch" else -1
+    for c in cands:
+        c["title_fits"] = c["doi_printed"] or not guess_from_pdf or title_fits(c["title"], guess)
+    pick = 0 if cands and cands[0]["verdict"] != "mismatch" and cands[0]["title_fits"] else -1
     hint = ""
+    if pick < 0 and cands and cands[0]["verdict"] != "mismatch":
+        # the record's title is on the PDF but is not the PDF's title: a shorter or another paper sharing words with it (it stays in the list to choose by hand)
+        hint = "Crossref's closest record is titled “%s”, which is not this PDF's title: check before using it." % cands[0]["title"][:120]
     if pick == 0 and info["kind"] == "preprint" and cands[0]["kind"] == "journal" and cands[0]["source"] == "title" and not cands[0]["doi_printed"]:
         # the PDF is stamped as a preprint (arXiv, NBER, SSRN) and the record was found only by its title: that is the published version, not this PDF
         hint = "Crossref has a published version in %s; this PDF looks like the %s preprint." % (cands[0]["journal"] or "a journal", info["venue"] or "")
@@ -527,7 +559,7 @@ def analyse_pdf(data, filename="paper.pdf", use_ai=None):
     return {"token": _stage(data), "name": filename, "pdf": {"title": guess, "dois": info["dois"], "pages": info["pages"], "scan": info["scan"], "kind": info["kind"], "venue": info["venue"], "label": info["label"],
                                                              "details": page_details(got, ai_note)},
             "candidates": cands, "pick": pick, "kind": kind or "journal", "kind_hint": hint,
-            "confidence": "none" if not cands else "high" if pick == 0 and _strong(cands[0]) else "check", "existing": ex or ""}
+            "confidence": "none" if not cands else "high" if pick == 0 and _strong(cands[0]) and cands[0]["title_fits"] else "check", "existing": ex or ""}
 
 
 def _replace(ex, data, title, authors, det, f):

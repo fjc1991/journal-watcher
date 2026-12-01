@@ -44,6 +44,7 @@ REF_AFTER_WORDS = 150   # a "References" heading counts only after this many wor
 
 STOP = set("the a an of and in on for to from with by at as or is are be".split())
 REFHEAD = re.compile(r"^\s*(?:(?:\d+|[ivxlc]+)[.)]?\s*)?(?:r\s?eferences?(?:\s+and\s+notes)?|notes\s+and\s+references|bibliography|works\s+cited|literature\s+cited)\s*:?\s*$", re.I | re.M)
+SECTION_HEAD = re.compile(r"^(?:\d+\.?\s*)?(?:abstract|introduction|keywords?|key\s+words)\s*[.:—–-]?$", re.I)     # set in the title's size on some first pages, never part of it
 DOI_TOKEN = re.compile(r"10\.\d{4,9}/\S+")
 LIGATURES = re.compile(r"ffi|ffl|fi|fl|ff")       # a PDF text layer often loses these glyphs: both sides drop them, so a title still matches
 COMPANION = re.compile(r"\b(online\s+appendix|appendix\s+to|supplement(?:ary|al)?|e-?\s?companion|supporting\s+information|erratum|corrigendum|correction\s+to|comment\s+on|"
@@ -113,11 +114,15 @@ def read_pdf(data):
             for b in d[first_body or 0].get_text("dict", flags=flags)["blocks"]:         # the title page, not a cover sheet
                 for ln in b.get("lines", []):
                     for sp in ln["spans"]:
-                        if len(sp["text"].strip()) > 2:
-                            spans.append((sp["size"], sp["text"].strip()))
-            if spans:
-                top = max(s for s, _ in spans)
-                headline = " ".join(t for s, t in spans if s >= top - 0.5)[:140]
+                        if sp["text"].strip():
+                            spans.append((sp["size"], sp["text"].strip(), bool(sp.get("flags", 0) & 16) or "bold" in sp.get("font", "").lower()))
+            sized = [s for s, t, _ in spans if len(t) > 2]                   # (the largest size of real text: not a big ornament or a lone mark)
+            if sized:
+                top = max(sized)
+                big = [(t, b) for s, t, b in spans if s >= top - 0.5 and (len(t) > 2 or t.isalpha()) and not SECTION_HEAD.match(t)]      # short words of the title ("on", "a") stay: a PDF may set each word apart
+                if any(b for _, b in big) and not all(b for _, b in big):
+                    big = [(t, b) for t, b in big if b]       # a bold title with its byline in the same size: the bold part is the title
+                headline = " ".join(t for t, _ in big)[:140]
         return {"text": text, "meta": meta, "meta_title": (md.get("title") or "").strip(), "headline": headline, "pages_read": read, "scans": scans, "words": len(text.split())}
 
 
