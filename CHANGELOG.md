@@ -4,11 +4,9 @@ Release notes: `.github/workflows/release.yml` reads the bullets under the headi
 
 ## 1.4.7
 
-- **A section heading is no longer taken for the title.** Some templates set the first heading ("1 Introduction", "Abstract") larger than the title, so a paper came in titled "Introduction" with no authors. A line that is only a section heading is now never the title, unless it is plainly part of one (a title's last word wrapped onto its own line, "Introduction: …", a chapter called "Introduction").
-- **The title is one block of lines.** Authors' names set in the title's own type, below a line such as "Completed Research Paper", are read as the authors, not as more title.
-- **Journal header bands and the AIS eLibrary cover sheet.** On these, the journal's or the library's name is no longer read as part of the title. A short title is no longer swapped for the byline under it.
+- **A section heading is no longer taken for the title.** Some templates set the first heading ("1 Introduction", "Abstract") larger than the title, so a paper came in titled "Introduction" with no authors. Where the title read from a PDF is, or ends in, such a heading, the page is now read again without it. The authors' names set in the title's own type under it, below a line such as "Completed Research Paper", are read as the authors. Every other PDF is read as before. A heading word that is part of the title stays: "… Intrinsic Motivation", "Introduction to the Special Issue …", or an editorial called "Introduction".
 
-A paper already in your library with a wrong title can be fixed by ticking it and choosing Read details from the PDFs.
+A paper already in your library with the wrong title can be fixed by ticking it and choosing Read details from the PDFs.
 
 ## 1.4.6
 

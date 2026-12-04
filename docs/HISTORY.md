@@ -1332,34 +1332,30 @@ Each fix except the lock fails the test when undone. The lock has no test: the r
 
 The heading won, and no authors were read. The paper's row came from the import of 26 November and kept that title when its missing PDF was put back on 4 December.
 
-**First fix, and why it was replaced.** It had two rules:
-- cut the page at the first heading;
-- end the title at a gap wider than 2.2 times the type size.
+**Two versions replaced before release.** Two reviews built first pages in the layouts this library's users import (AIS conferences, IS journals, Elsevier/Springer/Wiley/INFORMS, ACM/IEEE, SSRN/NBER/IZA working papers, Word and LaTeX manuscripts, theses, reports). Each compared the old and the new reader on every page; a separate reviewer reproduced each claimed regression and judged whether real venues produce that layout.
+- **First version: cut the page at the first heading, and end the title at a gap wider than 2.2 times the type size.** 233 pages, 40 regressions confirmed. Every double-spaced manuscript lost the end of its title. A heading word inside or above the title cost the title ("… Intrinsic / Motivation", an "INTRODUCTION" kicker, the IZA "ABSTRACT" page).
+- **Second version: leave every heading out of the title candidates, and choose the title block by rules.** The rules skipped a block of three words or fewer, a block of names only, or a repository banner, and kept a short title rather than the byline under it. 196 pages, 58 worse than before. The rules rested on `_split_names`, which takes Title Case phrases for names: "Minimum Wages and Firm Profitability" was skipped under an IZA series name, and "Social Media and Firm Value" under an INFORMS masthead. Removing "1 Introduction" also changed what the masthead rule compared, so a short title in LaTeX's article class gave way to its byline.
 
-It fixed the WITS page and three arXiv papers. A review then built 233 first pages over eight template families (AIS conferences, IS journals, Elsevier/Springer/Wiley/INFORMS, ACM/IEEE, working papers, management and economics journals, reports and theses, and edge cases); separate reviewers reproduced each claimed problem and judged whether real venues produce that layout. 40 were confirmed. The gap rule truncated every double-spaced manuscript (Word's double spacing is 2.3 to 2.4 times the type size). The cut lost the title wherever a heading word sat in it or above it, for example:
-- a wrapped last word: "… Intrinsic / Motivation";
-- a kicker: an "INTRODUCTION" over an editorial;
-- the "ABSTRACT" page of an IZA paper.
+**The change.** `_front` reads the page exactly as before (`_pick`). Only when the title it finds contains a heading line (`HEADING`) that is not part of the title (`_heading_in_title`) does it read again. The second reading:
+- leaves those heading lines out;
+- keeps the first block of lines in the largest type (another line between two of them, within their width, ends the block);
+- applies the masthead rule to the page as it was, headings included.
 
-Splitting on the text between title lines then picked the journal's name in Elsevier header bands.
+`_heading_in_title` keeps three kinds of heading word:
+- `WRAPWORD` (introduction, summary, background, motivation) next to a line in the same type, or under "Chapter N";
+- a line ending in ":" before more title;
+- the word as the whole title, where no longer line in large type stands above it.
 
-**The change.**
-- **Headings.** A line that is only a section heading (`HEADING`) is left out of the title candidates; the page is not cut. Such a line stays in the title in three cases (`_title_word`):
-  - it continues the line above in the same type, such as a wrapped last word (`WRAPWORD`);
-  - it sits under "Chapter N";
-  - it ends in ":" and runs on into a line in the same type.
-- **Falling back.** The old reading, with headings kept, returns when one of these holds:
-  - only a byline is left;
-  - more than six lines share the top size;
-  - the heading is 1.6 times the size of what is left, as in an editorial titled "Introduction".
-- **Blocks.** The lines in the largest type are split into blocks wherever other text lies between them and within their width. The title is the first block that is more than a name of three words or fewer, not only names, and not a repository's banner (`BANNER`: AIS Electronic Library, Digital Commons …).
-- **Short titles.** The masthead rule no longer swaps a short title for the byline under it (arXiv 2611.41857, "Distribution-Aligned M-Estimation").
+A numbered heading, Abstract or Keywords is never kept.
 
 **Checked.**
-- **73 recent arXiv papers**, scored against arXiv's own title and authors: 69 titles right against 66 before; author recall 0.84 against 0.80; no paper worse.
-- **The 251 review pages:** each of the 23 that read differently from before reads better, and 38 of the 40 confirmed problems are fixed. The other 2 are a missing-path artefact of the review and were checked by hand.
-- **Tests.** `t_pdfmeta` gains the WITS page and eight layouts from the review; each fails on the old reader or on the first fix.
-
+- **73 recent arXiv papers**, scored against arXiv's own titles: 68 right against 66 before, none worse.
+- **461 review pages:** 442 read exactly as before. Of the other 19, 18 now give the real title (often with its authors) where the heading was the title or was glued to it; one gives no title instead of "1 Introduction".
+- **None of the 100 regressions claimed against the two earlier versions occurs:** each was a page the old reader got right, and v3 reads those pages as the old reader did.
+- **Left as before, for a later change with its own review:** Elsevier header bands and the AIS eLibrary cover sheet, where the journal's or library's name is joined to the title, and a short title replaced by the byline under it (arXiv 2611.41857).
+- **Tests.** `t_pdfmeta` gains:
+  - the WITS page, which fails on the old reader;
+  - eight layouts that must read as they always have; each failed on the first version, the second, or both.
 
 ## 2. How it runs now (CLI agent)
 

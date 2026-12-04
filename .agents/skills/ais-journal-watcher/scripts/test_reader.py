@@ -6354,11 +6354,6 @@ print("OK")
             ("a title that begins with the word Introduction and a colon", at([(100, "Introduction:", 18, True, "c"), (121.6, "Digital Transformation and the Future of Work", 18, True, "c"),
                                                                                  (150, "Ann Lee", 11, False, "c"), (164, "University of Northfield", 11, False, "c")], body=200),
              "Introduction: Digital Transformation and the Future of Work"),
-            # an Elsevier header band: the journal's name in the title's type, its home page under it, then the title
-            ("a journal's name in the title's type in a header band", at([(70, "Decision Support Systems", 14, False, "c"), (84, "journal homepage: www.elsevier.com/locate/dss", 8, False, "c"),
-                                                                           (120, "Explainable AI and user trust: A field experiment", 14, False), (137, "in credit decisions", 14, False),
-                                                                           (160, "Lukas Brenner, Nadine Weiss", 11, False), (180, "University of Northfield", 8, False)], body=230),
-             "Explainable AI and user trust: A field experiment in credit decisions"),
             # an article-type kicker over a special-issue introduction
             ("an INTRODUCTION kicker over the title", at([(90, "INTRODUCTION", 9, True), (115, "Organizing in the Age of Algorithms", 20, True), (145, "Mira Okonkwo", 11, False),
                                                            (159, "University of Northfield", 11, False), (190, "Abstract", 11, True)], body=205),
@@ -6366,15 +6361,17 @@ print("OK")
             # an editorial whose title is only "Introduction"
             ("an editorial titled Introduction", at([(60, "EDITORIAL", 9, True), (90, "Introduction", 24, False, "c"), (120, "Ann Lee, Member, IEEE, and Chen Wei, Senior Member, IEEE", 11, False, "c")], body=150),
              "Introduction"),
-            # the AIS eLibrary cover sheet: its name in the title's type
-            ("the AIS eLibrary cover sheet", at([(60, "Association for Information Systems", 10, False), (85, "AIS Electronic Library (AISeL)", 16, True), (105, "ICIS 2023 Proceedings", 10, False),
-                                                  (140, "Algorithmic Management and Gig Worker", 16, True), (160, "Wellbeing: A Mixed-Methods Study", 16, True),
-                                                  (185, "Mira Okonkwo", 11, False), (200, "Tao Lindqvist", 11, False), (230, "Follow this and additional works at: https://aisel.aisnet.org/icis2023", 9, False)], body=260),
-             "Algorithmic Management and Gig Worker Wellbeing: A Mixed-Methods Study"),
-            # a short title with its byline in large type under it (arXiv 2611.41857): the byline is not a title under a journal's name
-            ("a short title over a byline in large type", at([(130, "Distribution-Aligned M-Estimation", 20.7, False, "c"), (170, "Yanqin Fan, Ruixuan Liu, Carlos A. Manzanares, and Hyeonseok Park", 14.3, False, "c"),
-                                                            (200, "December 1, 2026", 14.3, False, "c"), (250, "Abstract", 11, True, "c")], body=265),
-             "Distribution-Aligned M-Estimation"),
+            # a Word title typed a line to a paragraph (double spacing and 12 pt after: 3.2 times the type size from line to line), its last word alone
+            ("a title typed a line to a paragraph, ending in Motivation", at([(100, "Gamification and Employees' Intrinsic", 14, True, "c"), (144.2, "Motivation", 14, True, "c"),
+                                                                              (190, "Maria Schneider", 12, False, "c"), (218, "University of Northfield", 12, False, "c")], body=260),
+             "Gamification and Employees' Intrinsic Motivation"),
+            ("a title whose first line is the word Introduction", at([(100, "Introduction", 18, True, "c"), (121.6, "to the Special Issue on Digital Platforms", 18, True, "c"),
+                                                                       (150, "Ann Lee", 11, False, "c"), (164, "University of Northfield", 11, False, "c")], body=200),
+             "Introduction to the Special Issue on Digital Platforms"),
+            # a short title in LaTeX's article class: the "1 Introduction" heading under it must not let the byline be taken for a title under a journal's name
+            ("a short title over its byline and a 1 Introduction heading", at([(120, "Platforms and Power", 17.3, False, "c"), (160, "Ann Lee", 12, False, "c"), (175, "University of Northfield", 12, False, "c"),
+                                                                                (195, "March 2025", 12, False, "c"), (230, "Abstract", 10, True, "c"), (330, "1 Introduction", 14.4, True)], body=245),
+             "Platforms and Power"),
         ]
         for what, got, want in cases:
             assert got["title"] == want, (what, got["title"], want)
