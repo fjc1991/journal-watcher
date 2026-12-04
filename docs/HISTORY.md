@@ -1332,16 +1332,34 @@ Each fix except the lock fails the test when undone. The lock has no test: the r
 
 The heading won, and no authors were read. The paper's row came from the import of 26 November and kept that title when its missing PDF was put back on 4 December.
 
+**First fix, and why it was replaced.** It had two rules:
+- cut the page at the first heading;
+- end the title at a gap wider than 2.2 times the type size.
+
+It fixed the WITS page and three arXiv papers. A review then built 233 first pages over eight template families (AIS conferences, IS journals, Elsevier/Springer/Wiley/INFORMS, ACM/IEEE, working papers, management and economics journals, reports and theses, and edge cases); separate reviewers reproduced each claimed problem and judged whether real venues produce that layout. 40 were confirmed. The gap rule truncated every double-spaced manuscript (Word's double spacing is 2.3 to 2.4 times the type size). The cut lost the title wherever a heading word sat in it or above it, for example:
+- a wrapped last word: "… Intrinsic / Motivation";
+- a kicker: an "INTRODUCTION" over an editorial;
+- the "ABSTRACT" page of an IZA paper.
+
+Splitting on the text between title lines then picked the journal's name in Elsevier header bands.
+
 **The change.**
-- The first line that is a section heading on its own (`HEADING`: Abstract, Introduction, Keywords, …, optionally numbered) ends the area searched for the title.
-- The title is the first block of lines in the largest type. It ends where other text comes between ("Completed Research Paper") or the gap exceeds 2.2 times the type size, so the authors' names set in the title's type are left to `_authors`.
+- **Headings.** A line that is only a section heading (`HEADING`) is left out of the title candidates; the page is not cut. Such a line stays in the title in three cases (`_title_word`):
+  - it continues the line above in the same type, such as a wrapped last word (`WRAPWORD`);
+  - it sits under "Chapter N";
+  - it ends in ":" and runs on into a line in the same type.
+- **Falling back.** The old reading, with headings kept, returns when one of these holds:
+  - only a byline is left;
+  - more than six lines share the top size;
+  - the heading is 1.6 times the size of what is left, as in an editorial titled "Introduction".
+- **Blocks.** The lines in the largest type are split into blocks wherever other text lies between them and within their width. The title is the first block that is more than a name of three words or fewer, not only names, and not a repository's banner (`BANNER`: AIS Electronic Library, Digital Commons …).
+- **Short titles.** The masthead rule no longer swaps a short title for the byline under it (arXiv 2611.41857, "Distribution-Aligned M-Estimation").
 
-On the user's PDF this gives the full title and the four authors with their institutions, the paper type and the venue.
+**Checked.**
+- **73 recent arXiv papers**, scored against arXiv's own title and authors: 69 titles right against 66 before; author recall 0.84 against 0.80; no paper worse.
+- **The 251 review pages:** each of the 23 that read differently from before reads better, and 38 of the 40 confirmed problems are fixed. The other 2 are a missing-path artefact of the review and were checked by hand.
+- **Tests.** `t_pdfmeta` gains the WITS page and eight layouts from the review; each fails on the old reader or on the first fix.
 
-**Tests.** `t_pdfmeta` gains three title pages:
-- this layout, which fails on the old reader with `('1 Introduction', [])`;
-- a title that begins "Introduction to …", which stays the title;
-- a title over three lines, which is read whole.
 
 ## 2. How it runs now (CLI agent)
 
