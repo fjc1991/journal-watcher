@@ -6316,6 +6316,65 @@ print("OK")
         assert [a["name"] for a in s2["authors"]] == ["Ann Lee", "Bob Ray"] and "Digital" not in json.dumps(s2["authors"]), "a subtitle in a face of its own was read as the author: %s" % s2["authors"]
         s3 = pdfmeta.read(sheet([("MIS Quarterly", 30, True), TITLE[:1] + (18, True), ("Ann Lee", 11, False), ("University of Northfield", 11, False), ("ann.lee@northfield.example", 11, False)]))
         assert s3["title"] == TITLE[0] and [a["name"] for a in s3["authors"]] == ["Ann Lee"], (s3["title"], s3["authors"])           # (a journal's masthead in larger type is not the title)
+        # a section heading set larger than the title ("1 Introduction" in 17 pt under a 14 pt title, WITS 2026), and the authors' names in the title's own type: the title
+        # is the block above the first heading, and it ends where other text comes between
+        ws = pdfmeta.read(sheet([("When Shoppers Become Sellers:", 14, True), ("Platform Recapture Around Online Seller Entry", 14, True), ("Completed Research Paper", 12, False),
+                                 ("Min Gyeong Kim", 14, True), ("Peking University", 12, False), ("mgkim@pku.example", 12, False),
+                                 ("Keongtae Kim", 14, True), ("The Chinese University of Hong Kong", 12, False), ("keongkim@cuhk.example", 12, False), ("1 Introduction", 17, True)]))
+        assert ws["title"] == "When Shoppers Become Sellers: Platform Recapture Around Online Seller Entry" and [a["name"] for a in ws["authors"]] == ["Min Gyeong Kim", "Keongtae Kim"], (ws["title"], ws["authors"])
+        it = pdfmeta.read(sheet([("Introduction to Platform Economics", 20, True), ("Ann Lee", 11, False), ("University of Northfield", 11, False), ("ann.lee@northfield.example", 11, False)]))
+        assert it["title"] == "Introduction to Platform Economics" and [a["name"] for a in it["authors"]] == ["Ann Lee"], (it["title"], it["authors"])      # (a title that begins with the word is not a heading)
+        three = pdfmeta.read(sheet([("Who Governs the Platform", 18, True), ("and Why It Matters for", 18, True), ("the Sellers Who Use It", 18, True), ("Ann Lee", 11, False), ("University of Northfield", 11, False)]))
+        assert three["title"] == "Who Governs the Platform and Why It Matters for the Sellers Who Use It", three["title"]      # (a title over three lines is read whole)
+
+        def at(rows, body=300):
+            """A title page from (y, text, size, bold[, x]) rows, each set where it says (x: 72, or "c" to centre it), the body from `body` down, and two more pages."""
+            d = pymupdf.open(); pg = page(d)
+            for row in rows:
+                y, text, size, bold = row[:4]
+                font = "hebo" if bold else "helv"
+                x = row[4] if len(row) > 4 else 72
+                if x == "c":
+                    x = (612 - pymupdf.get_text_length(text, fontname=font, fontsize=size)) / 2
+                pg.insert_text((x, y), text, fontsize=size, fontname=font)
+            pg.insert_textbox(pymupdf.Rect(72, body, 540, 740), BODY, fontsize=11)
+            for _ in range(2):
+                d.new_page(width=612, height=792).insert_textbox(pymupdf.Rect(72, 90, 540, 700), BODY * 2, fontsize=11)
+            data = d.tobytes(); d.close(); return pdfmeta.read(data)
+        # what a review of 233 made-up first pages over eight families of templates found the first version of this rule got wrong (each of these was right before it):
+        cases = [
+            # a manuscript double-spaced in Word (2.3 times the type size from line to line): a working paper, a journal submission, a job-market paper
+            ("a double-spaced title", at([(100, "Sustainable by Default: Digital Nudges and Green", 14, True, "c"), (132.2, "Product Choice in Online Retail", 14, True, "c"),
+                                          (164, "Ann Lee", 12, False, "c"), (191.6, "University of Northfield", 12, False, "c"), (250, "Abstract", 12, True, "c")], body=270),
+             "Sustainable by Default: Digital Nudges and Green Product Choice in Online Retail"),
+            # the title's last word alone on its line, and it is a heading's word
+            ("a title whose last line is the word Motivation", at([(100, "How Gamified Leaderboards Shape Contributor", 18, True, "c"), (121.6, "Motivation", 18, True, "c"),
+                                                                    (150, "Ann Lee", 11, False, "c"), (164, "University of Northfield", 11, False, "c"), (200, "1 Introduction", 13, True)], body=215),
+             "How Gamified Leaderboards Shape Contributor Motivation"),
+            ("a title that begins with the word Introduction and a colon", at([(100, "Introduction:", 18, True, "c"), (121.6, "Digital Transformation and the Future of Work", 18, True, "c"),
+                                                                                 (150, "Ann Lee", 11, False, "c"), (164, "University of Northfield", 11, False, "c")], body=200),
+             "Introduction: Digital Transformation and the Future of Work"),
+            # an article-type kicker over a special-issue introduction
+            ("an INTRODUCTION kicker over the title", at([(90, "INTRODUCTION", 9, True), (115, "Organizing in the Age of Algorithms", 20, True), (145, "Mira Okonkwo", 11, False),
+                                                           (159, "University of Northfield", 11, False), (190, "Abstract", 11, True)], body=205),
+             "Organizing in the Age of Algorithms"),
+            # an editorial whose title is only "Introduction"
+            ("an editorial titled Introduction", at([(60, "EDITORIAL", 9, True), (90, "Introduction", 24, False, "c"), (120, "Ann Lee, Member, IEEE, and Chen Wei, Senior Member, IEEE", 11, False, "c")], body=150),
+             "Introduction"),
+            # a Word title typed a line to a paragraph (double spacing and 12 pt after: 3.2 times the type size from line to line), its last word alone
+            ("a title typed a line to a paragraph, ending in Motivation", at([(100, "Gamification and Employees' Intrinsic", 14, True, "c"), (144.2, "Motivation", 14, True, "c"),
+                                                                              (190, "Maria Schneider", 12, False, "c"), (218, "University of Northfield", 12, False, "c")], body=260),
+             "Gamification and Employees' Intrinsic Motivation"),
+            ("a title whose first line is the word Introduction", at([(100, "Introduction", 18, True, "c"), (121.6, "to the Special Issue on Digital Platforms", 18, True, "c"),
+                                                                       (150, "Ann Lee", 11, False, "c"), (164, "University of Northfield", 11, False, "c")], body=200),
+             "Introduction to the Special Issue on Digital Platforms"),
+            # a short title in LaTeX's article class: the "1 Introduction" heading under it must not let the byline be taken for a title under a journal's name
+            ("a short title over its byline and a 1 Introduction heading", at([(120, "Platforms and Power", 17.3, False, "c"), (160, "Ann Lee", 12, False, "c"), (175, "University of Northfield", 12, False, "c"),
+                                                                                (195, "March 2025", 12, False, "c"), (230, "Abstract", 10, True, "c"), (330, "1 Introduction", 14.4, True)], body=245),
+             "Platforms and Power"),
+        ]
+        for what, got, want in cases:
+            assert got["title"] == want, (what, got["title"], want)
         one = [TITLE, ("Ann Lee", 11, False), ("University of Northfield", 11, False), ("ann.lee@northfield.example", 11, False)]
         for what, tail, later in (("a footnote that cites a conference", [(720, "1 See Smith and Jones (2019) in the Proceedings of the 40th International Conference on Information Systems.", 8)], []),
                                   ("the second line of a footnote of thanks", [(710, "We thank the participants of seminars at two universities and the audience at the 2022 meeting of the", 8), (720, "Workshop on Information Systems and Economics 2022 and the INFORMS annual meeting for comments.", 8)], []),

@@ -1320,6 +1320,43 @@ The file is cut at 2 MB (the older part in `diagnostics.log.1`). A value that lo
 
 Each fix except the lock fails the test when undone. The lock has no test: the race needs two processes writing in the same few microseconds.
 
+### Item 57. A paper titled "Introduction" (2026-12-04)
+
+**Asked.** A WITS 2026 paper ("When Shoppers Become Sellers: Platform Recapture Around Online Seller Entry", the user's own) showed in its folder as "Introduction".
+
+**Why.** `pdfmeta._front` took the largest text in the upper half of the first page as the title. In this template, page 1 is set as follows:
+- the title, two lines in 14.3 pt bold;
+- "Completed Research Paper" in 12 pt italic;
+- the four authors' names, also in 14.3 pt bold;
+- the first heading, "1 Introduction", in 17.2 pt bold, inside the upper 55%.
+
+The heading won, and no authors were read. The paper's row came from the import of 26 November and kept that title when its missing PDF was put back on 4 December.
+
+**Two versions replaced before release.** Two reviews built first pages in the layouts this library's users import (AIS conferences, IS journals, Elsevier/Springer/Wiley/INFORMS, ACM/IEEE, SSRN/NBER/IZA working papers, Word and LaTeX manuscripts, theses, reports). Each compared the old and the new reader on every page; a separate reviewer reproduced each claimed regression and judged whether real venues produce that layout.
+- **First version: cut the page at the first heading, and end the title at a gap wider than 2.2 times the type size.** 233 pages, 40 regressions confirmed. Every double-spaced manuscript lost the end of its title. A heading word inside or above the title cost the title ("… Intrinsic / Motivation", an "INTRODUCTION" kicker, the IZA "ABSTRACT" page).
+- **Second version: leave every heading out of the title candidates, and choose the title block by rules.** The rules skipped a block of three words or fewer, a block of names only, or a repository banner, and kept a short title rather than the byline under it. 196 pages, 58 worse than before. The rules rested on `_split_names`, which takes Title Case phrases for names: "Minimum Wages and Firm Profitability" was skipped under an IZA series name, and "Social Media and Firm Value" under an INFORMS masthead. Removing "1 Introduction" also changed what the masthead rule compared, so a short title in LaTeX's article class gave way to its byline.
+
+**The change.** `_front` reads the page exactly as before (`_pick`). Only when the title it finds contains a heading line (`HEADING`) that is not part of the title (`_heading_in_title`) does it read again. The second reading:
+- leaves those heading lines out;
+- keeps the first block of lines in the largest type (another line between two of them, within their width, ends the block);
+- applies the masthead rule to the page as it was, headings included.
+
+`_heading_in_title` keeps three kinds of heading word:
+- `WRAPWORD` (introduction, summary, background, motivation) next to a line in the same type, or under "Chapter N";
+- a line ending in ":" before more title;
+- the word as the whole title, where no longer line in large type stands above it.
+
+A numbered heading, Abstract or Keywords is never kept.
+
+**Checked.**
+- **73 recent arXiv papers**, scored against arXiv's own titles: 68 right against 66 before, none worse.
+- **461 review pages:** 442 read exactly as before. Of the other 19, 18 now give the real title (often with its authors) where the heading was the title or was glued to it; one gives no title instead of "1 Introduction".
+- **None of the 100 regressions claimed against the two earlier versions occurs:** each was a page the old reader got right, and v3 reads those pages as the old reader did.
+- **Left as before, for a later change with its own review:** Elsevier header bands and the AIS eLibrary cover sheet, where the journal's or library's name is joined to the title, and a short title replaced by the byline under it (arXiv 2611.41857).
+- **Tests.** `t_pdfmeta` gains:
+  - the WITS page, which fails on the old reader;
+  - eight layouts that must read as they always have; each failed on the first version, the second, or both.
+
 ## 2. How it runs now (CLI agent)
 
 **Claude Sonnet 5.5 (`claude-sonnet-5-5`) via the Claude API is the main model** — `scripts/agent.py`

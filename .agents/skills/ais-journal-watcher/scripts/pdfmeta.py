@@ -23,6 +23,9 @@ EMAIL_GROUP = re.compile(r"[{\[(]\s*([^}\])@]{3,200})\s*[}\])]\s*@\s*([\w\-]+(?:
 STOP = re.compile(r"^\s*(?:(?:\d+|[IVX]+)\.?\s+)?(abstract|introduction|keywords?|key\s?words|index terms|summary|executive summary|background|motivation|jel\b)\b", re.I)
 ABSTRACT = re.compile(r"^\s*abstract\b\s*[:.\-—–]?\s*", re.I)
 KEYWORDS = re.compile(r"^\s*(keywords?|key\s?words|index terms)\b\s*[:.\-—–]?\s*", re.I)
+HEADING = re.compile(r"^\s*(?:(?:\d+|[IVX]+)\.?\s+)?(abstract|introduction|keywords?|key\s?words|index terms|summary|executive summary|background|motivation)\s*[:.]?\s*$", re.I)   # a section heading alone on its line
+CHAPTER = re.compile(r"^\s*(chapter|part)\s*(\d+|[IVXLC]+|one|two|three|four|five|six|seven|eight|nine|ten)\.?\s*$", re.I)       # "Chapter 1" over a chapter titled "Introduction"
+WRAPWORD = re.compile(r"^\s*(introduction|summary|executive summary|background|motivation)\s*$", re.I)        # …which can also be the last word of a title, wrapped onto a line of its own
 SECTION = re.compile(r"^\s*(?:(?:\d+|[IVX]+)\.?\s+)?(introduction|background|motivation|related (work|literature)|literature review|jel\b)", re.I)
 AFFIL = re.compile(r"universit|institut|\bschool\b|\bcollege\b|department|\bdept\b|laborator|\blabs?\b|\bcent(?:er|re)\b|faculty|academy|polytechnic|politecnico|hospital|\bresearch\b|"
                    r"\binc\b|\bllc\b|\bltd\b|\bgmbh\b|\bcorp(?:oration)?\b|\bcompany\b|\bbank\b|ministry|foundation|hochschule|[ée]cole|\bcampus\b|\bbusiness\b|\bgroup\b|"
@@ -290,11 +293,9 @@ def _is_place(s):
     return bool(toks) and len(s) <= 60 and not DATED.search(s) and not AFFIL.search(s) and ("," in s or any(t in PLACES and t not in PLACE_GLUE for t in toks)) and not EMAIL.search(s) and not re.search(r"\d{3,}", s.replace(" ", "")[:2])
 
 
-def _front(lines, height, width):
-    """(title, the lines between the title and where the paper begins). The title is the largest text in the upper half of the first page."""
-    top = [l for l in lines if l.y0 < 0.55 * height and 0.07 * height < l.y1 and len(l.text) >= 3 and not EMAIL.search(l.text)]
-    if not top:
-        return "", []
+def _pick(top, masthead_top=None, blocks=False):
+    """(title, its lines) from the lines in the upper part of the page: the largest text. `blocks`: keep only the first block of lines in that type (another line between
+    two of them, within their width, ends it). `masthead_top`: the lines to look in for a title under a short masthead (default `top`)."""
     big = max(l.size for l in top if len(_fold(l.text)) >= 6) if any(len(_fold(l.text)) >= 6 for l in top) else max(l.size for l in top)
     tl = [l for l in top if l.size >= big - 0.6]
     if len(tl) > 6:                                     # (the whole page is one size: no title stands out)
@@ -303,16 +304,63 @@ def _front(lines, height, width):
         tl = [l for l in tl if l.bold]                  # a bold title with its byline or a footnote in the same size: the bold lines are the title (the rest is read below it)
     first = tl[0]
     tl = [l for l in tl if l.y0 - first.y0 < 6 * big * max(1, len(tl))]
+    if blocks:                                          # ("Completed Research Paper" between the title and the authors' names set in the title's type)
+        run = [tl[0]]
+        for l in tl[1:]:
+            prev = run[-1]
+            lo, hi = min(prev.x0, l.x0), max(prev.x1, l.x1)
+            if any(prev.y1 - 1 < x.y0 < l.y0 - 1 and x not in tl and len(_fold(x.text)) >= 3 and lo <= (x.x0 + x.x1) / 2 <= hi for x in top):
+                break
+            run.append(l)
+        tl = run
     title = _sp(" ".join(l.text for l in tl))
+    mt = top if masthead_top is None else masthead_top
     if len(title.split()) <= 3:                         # two or three words in the largest type, and a longer line in large type under it: a journal's masthead above the title
-        sizes = sorted((round(l.size) for l in top), key=lambda z: sum(1 for l in top if round(l.size) == z))
+        sizes = sorted((round(l.size) for l in mt), key=lambda z: sum(1 for l in mt if round(l.size) == z))
         body = sizes[-1] if sizes else big
-        under = [l for l in top if l.y0 > max(x.y1 for x in tl) - 1 and l.size < big - 0.6 and l.size >= 1.25 * body]
+        under = [l for l in mt if l.y0 > max(x.y1 for x in tl) - 1 and l.size < big - 0.6 and l.size >= 1.25 * body]
         if under:
             big2 = max(l.size for l in under)
             t2 = [l for l in under if l.size >= big2 - 0.6]
             if len(_sp(" ".join(l.text for l in t2)).split()) >= 4 and len(t2) <= 5:
                 tl, title = t2, _sp(" ".join(l.text for l in t2))
+    return title, tl
+
+
+def _heading_in_title(h, top, width):
+    """Whether a line that reads as a section heading (HEADING) is in fact the title, or part of it: the title's last word wrapped onto a line of its own ("… Intrinsic" /
+    "Motivation"), its first line ("Introduction:" / "Digital Transformation and …", "Introduction" / "to the Special Issue on …"), a chapter's title under "Chapter 1",
+    or a title that is only the word (an editorial called "Introduction", with no longer line in large type above it). A numbered heading, Abstract or Keywords never is."""
+    if not (WRAPWORD.match(h.text) or (h.text.rstrip().endswith(":") and not re.match(r"^\s*(\d+|[IVX]+)\.?\s", h.text))):
+        return False
+
+    def same(o):
+        return abs(o.size - h.size) < 0.6 and o.bold == h.bold and abs(o.y0 - h.y0) <= 4 * h.size and not HEADING.match(o.text)
+    over = [l for l in top if l.y0 < h.y0 - 1 and l.x0 < h.x1 + 0.25 * h.size and h.x0 - 0.25 * h.size < l.x1]
+    under = [l for l in top if l.y0 > h.y0 + 1 and l.x0 < h.x1 + 0.5 * width and h.x0 - 0.5 * width < l.x1]
+    p = max(over, key=lambda l: l.y0) if over else None
+    n = min(under, key=lambda l: l.y0) if under else None
+    if p is not None and (same(p) or (CHAPTER.match(re.sub(r"(?<=\w) (?=\w\b)", "", p.text)) and h.y0 - p.y0 <= 5 * h.size)):
+        return True
+    if n is not None and same(n):
+        return True
+    return not any(len([w for w in l.text.split() if len(_fold(w)) >= 2]) >= 3 and l.size >= 0.75 * h.size for l in top if l.y0 < h.y0 - 1)
+
+
+def _front(lines, height, width):
+    """(title, the lines between the title and where the paper begins). The title is the largest text in the upper half of the first page. Where that reading takes a
+    section heading for (part of) the title ("1 Introduction" set larger than the title, in the WITS 2026 template; "Abstract"), the page is read again without the
+    headings, and the title is the first block of lines in the largest type that is left (the authors' names in the title's own type below it are not more title).
+    Every other page reads as it always has."""
+    top = [l for l in lines if l.y0 < 0.55 * height and 0.07 * height < l.y1 and len(l.text) >= 3 and not EMAIL.search(l.text)]
+    if not top:
+        return "", []
+    title, tl = _pick(top)
+    if tl and any(HEADING.match(l.text) and not _heading_in_title(l, top, width) for l in tl):
+        rest = [l for l in top if not (HEADING.match(l.text) and not _heading_in_title(l, top, width))]
+        title, tl = _pick(rest, masthead_top=top, blocks=True) if rest else ("", [])
+    if not tl:
+        return "", []
     bottom = max(l.y1 for l in tl)
     zone = []
     for l in lines:
