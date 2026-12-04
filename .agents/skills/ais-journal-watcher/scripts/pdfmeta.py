@@ -23,6 +23,7 @@ EMAIL_GROUP = re.compile(r"[{\[(]\s*([^}\])@]{3,200})\s*[}\])]\s*@\s*([\w\-]+(?:
 STOP = re.compile(r"^\s*(?:(?:\d+|[IVX]+)\.?\s+)?(abstract|introduction|keywords?|key\s?words|index terms|summary|executive summary|background|motivation|jel\b)\b", re.I)
 ABSTRACT = re.compile(r"^\s*abstract\b\s*[:.\-—–]?\s*", re.I)
 KEYWORDS = re.compile(r"^\s*(keywords?|key\s?words|index terms)\b\s*[:.\-—–]?\s*", re.I)
+HEADING = re.compile(r"^\s*(?:(?:\d+|[IVX]+)\.?\s+)?(abstract|introduction|keywords?|key\s?words|index terms|summary|executive summary|background|motivation)\s*[:.]?\s*$", re.I)   # a section heading alone on its line
 SECTION = re.compile(r"^\s*(?:(?:\d+|[IVX]+)\.?\s+)?(introduction|background|motivation|related (work|literature)|literature review|jel\b)", re.I)
 AFFIL = re.compile(r"universit|institut|\bschool\b|\bcollege\b|department|\bdept\b|laborator|\blabs?\b|\bcent(?:er|re)\b|faculty|academy|polytechnic|politecnico|hospital|\bresearch\b|"
                    r"\binc\b|\bllc\b|\bltd\b|\bgmbh\b|\bcorp(?:oration)?\b|\bcompany\b|\bbank\b|ministry|foundation|hochschule|[ée]cole|\bcampus\b|\bbusiness\b|\bgroup\b|"
@@ -293,6 +294,9 @@ def _is_place(s):
 def _front(lines, height, width):
     """(title, the lines between the title and where the paper begins). The title is the largest text in the upper half of the first page."""
     top = [l for l in lines if l.y0 < 0.55 * height and 0.07 * height < l.y1 and len(l.text) >= 3 and not EMAIL.search(l.text)]
+    head = next((l for l in top if HEADING.match(l.text)), None)
+    if head is not None:                                # the paper begins at its first section heading ("1 Introduction", "Abstract"): the title is above it, however large the heading is set
+        top = [l for l in top if l.y0 < head.y0 - 1]
     if not top:
         return "", []
     big = max(l.size for l in top if len(_fold(l.text)) >= 6) if any(len(_fold(l.text)) >= 6 for l in top) else max(l.size for l in top)
@@ -303,6 +307,14 @@ def _front(lines, height, width):
         tl = [l for l in tl if l.bold]                  # a bold title with its byline or a footnote in the same size: the bold lines are the title (the rest is read below it)
     first = tl[0]
     tl = [l for l in tl if l.y0 - first.y0 < 6 * big * max(1, len(tl))]
+    run = [tl[0]]                                       # the title is one block: it ends where other text comes between ("Completed Research Paper") or the gap is wide (the authors' names set in the same type below)
+    for l in tl[1:]:
+        prev = run[-1]
+        between = [x for x in top if prev.y1 - 1 < x.y0 < l.y0 - 1 and x not in tl and len(_fold(x.text)) >= 3]
+        if l.y0 - prev.y0 > 2.2 * big or between:
+            break
+        run.append(l)
+    tl = run
     title = _sp(" ".join(l.text for l in tl))
     if len(title.split()) <= 3:                         # two or three words in the largest type, and a longer line in large type under it: a journal's masthead above the title
         sizes = sorted((round(l.size) for l in top), key=lambda z: sum(1 for l in top if round(l.size) == z))

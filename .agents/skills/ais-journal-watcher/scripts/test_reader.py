@@ -6316,6 +6316,16 @@ print("OK")
         assert [a["name"] for a in s2["authors"]] == ["Ann Lee", "Bob Ray"] and "Digital" not in json.dumps(s2["authors"]), "a subtitle in a face of its own was read as the author: %s" % s2["authors"]
         s3 = pdfmeta.read(sheet([("MIS Quarterly", 30, True), TITLE[:1] + (18, True), ("Ann Lee", 11, False), ("University of Northfield", 11, False), ("ann.lee@northfield.example", 11, False)]))
         assert s3["title"] == TITLE[0] and [a["name"] for a in s3["authors"]] == ["Ann Lee"], (s3["title"], s3["authors"])           # (a journal's masthead in larger type is not the title)
+        # a section heading set larger than the title ("1 Introduction" in 17 pt under a 14 pt title, WITS 2026), and the authors' names in the title's own type: the title
+        # is the block above the first heading, and it ends where other text comes between
+        ws = pdfmeta.read(sheet([("When Shoppers Become Sellers:", 14, True), ("Platform Recapture Around Online Seller Entry", 14, True), ("Completed Research Paper", 12, False),
+                                 ("Min Gyeong Kim", 14, True), ("Peking University", 12, False), ("mgkim@pku.example", 12, False),
+                                 ("Keongtae Kim", 14, True), ("The Chinese University of Hong Kong", 12, False), ("keongkim@cuhk.example", 12, False), ("1 Introduction", 17, True)]))
+        assert ws["title"] == "When Shoppers Become Sellers: Platform Recapture Around Online Seller Entry" and [a["name"] for a in ws["authors"]] == ["Min Gyeong Kim", "Keongtae Kim"], (ws["title"], ws["authors"])
+        it = pdfmeta.read(sheet([("Introduction to Platform Economics", 20, True), ("Ann Lee", 11, False), ("University of Northfield", 11, False), ("ann.lee@northfield.example", 11, False)]))
+        assert it["title"] == "Introduction to Platform Economics" and [a["name"] for a in it["authors"]] == ["Ann Lee"], (it["title"], it["authors"])      # (a title that begins with the word is not a heading)
+        three = pdfmeta.read(sheet([("Who Governs the Platform", 18, True), ("and Why It Matters for", 18, True), ("the Sellers Who Use It", 18, True), ("Ann Lee", 11, False), ("University of Northfield", 11, False)]))
+        assert three["title"] == "Who Governs the Platform and Why It Matters for the Sellers Who Use It", three["title"]      # (a title over three lines is read whole)
         one = [TITLE, ("Ann Lee", 11, False), ("University of Northfield", 11, False), ("ann.lee@northfield.example", 11, False)]
         for what, tail, later in (("a footnote that cites a conference", [(720, "1 See Smith and Jones (2019) in the Proceedings of the 40th International Conference on Information Systems.", 8)], []),
                                   ("the second line of a footnote of thanks", [(710, "We thank the participants of seminars at two universities and the audience at the 2022 meeting of the", 8), (720, "Workshop on Information Systems and Economics 2022 and the INFORMS annual meeting for comments.", 8)], []),

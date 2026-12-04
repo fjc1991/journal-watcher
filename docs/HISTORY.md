@@ -1320,6 +1320,29 @@ The file is cut at 2 MB (the older part in `diagnostics.log.1`). A value that lo
 
 Each fix except the lock fails the test when undone. The lock has no test: the race needs two processes writing in the same few microseconds.
 
+### Item 57. A paper titled "Introduction" (2026-12-04)
+
+**Asked.** A WITS 2026 paper ("When Shoppers Become Sellers: Platform Recapture Around Online Seller Entry", the user's own) showed in its folder as "Introduction".
+
+**Why.** `pdfmeta._front` took the largest text in the upper half of the first page as the title. In this template, page 1 is set as follows:
+- the title, two lines in 14.3 pt bold;
+- "Completed Research Paper" in 12 pt italic;
+- the four authors' names, also in 14.3 pt bold;
+- the first heading, "1 Introduction", in 17.2 pt bold, inside the upper 55%.
+
+The heading won, and no authors were read. The paper's row came from the import of 26 November and kept that title when its missing PDF was put back on 4 December.
+
+**The change.**
+- The first line that is a section heading on its own (`HEADING`: Abstract, Introduction, Keywords, …, optionally numbered) ends the area searched for the title.
+- The title is the first block of lines in the largest type. It ends where other text comes between ("Completed Research Paper") or the gap exceeds 2.2 times the type size, so the authors' names set in the title's type are left to `_authors`.
+
+On the user's PDF this gives the full title and the four authors with their institutions, the paper type and the venue.
+
+**Tests.** `t_pdfmeta` gains three title pages:
+- this layout, which fails on the old reader with `('1 Introduction', [])`;
+- a title that begins "Introduction to …", which stays the title;
+- a title over three lines, which is read whole.
+
 ## 2. How it runs now (CLI agent)
 
 **Claude Sonnet 5.5 (`claude-sonnet-5-5`) via the Claude API is the main model** — `scripts/agent.py`

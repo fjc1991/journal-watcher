@@ -2,6 +2,10 @@
 
 Release notes: `.github/workflows/release.yml` reads the bullets under the heading of the version being released (`## 1.2.0`) and shows them in the app's "Update available" dialog.
 
+## 1.4.7
+
+- **A section heading is no longer taken for the title.** Some templates set the first heading ("1 Introduction") larger than the title, so a paper came in titled "Introduction" with no authors. The title is now read from above the first heading, and only from one block of lines, so the authors' names set in the same type underneath are read as the authors. A paper already in your library with the wrong title can be fixed by ticking it and choosing Read details from the PDFs.
+
 ## 1.4.6
 
 - **A paper whose PDF went missing is added again.** Dropping a PDF of a paper whose library entry had lost its PDF (for example one that never arrived through Dropbox) was answered "already in your library", nothing was added, and its folders pointed at a paper that could not open ("no such paper"). The PDF is now added and the entry is updated, not doubled.
