@@ -135,6 +135,9 @@ def journal_for(meta, kind="journal"):
     return name, kinds.venue_abbr(name, kind, taken)
 
 
+TITLE_FIT = 0.8            # share of content words two titles must have in common (of all the words in either) to be the same title
+
+
 def _paper(meta, kind="journal"):
     name, abbr = journal_for(meta, kind)
     pd = meta.get("pub_date") or ""
@@ -167,10 +170,31 @@ def _existing(p):
         import pipeline as pl
         if os.path.realpath(pl.PAPERS) == os.path.realpath(dl.PAPERS):
             for r in pl.library():
-                if r.get("file") and r.get("journal") != "Books" and _same({"doi": r.get("doi"), "title": r.get("title")}, p):
-                    return r["file"]
+                if r.get("file") and r.get("journal") != "Books" and _same({"doi": r.get("doi"), "title": r.get("title")}, p) and os.path.exists(os.path.join(dl.ROOT, r["file"])):
+                    return r["file"]                   # (as above: a row whose PDF is gone is not a copy you have, so a drop files the PDF again in its place)
     except Exception:  # noqa: BLE001
         pass
+    return None
+
+
+def _missing(p):
+    """Relative file path of this paper's library row when its PDF is not on disk (it never arrived through Dropbox, or went missing), else None. A PDF dropped for
+    such a paper is put back at that path (_replace), so its notes, highlights, summary, folders and reading status are with it again."""
+    import csv
+    idx = os.path.join(dl.PAPERS, "_index.csv")
+    rows = []
+    if os.path.exists(idx):
+        with open(idx, newline="", encoding="utf-8") as f:
+            rows = [r for r in csv.DictReader(f) if r.get("status") == "ok" and r.get("file")]
+    try:
+        import pipeline as pl
+        if os.path.realpath(pl.PAPERS) == os.path.realpath(dl.PAPERS):
+            rows += [r for r in pl.library() if r.get("file") and r.get("journal") != "Books"]
+    except Exception:  # noqa: BLE001
+        pass
+    for r in rows:
+        if _same({"doi": r.get("doi"), "title": r.get("title")}, p) and not os.path.exists(os.path.join(dl.ROOT, r["file"])) and r["file"].lower().endswith(".pdf"):
+            return r["file"]
     return None
 
 
@@ -206,6 +230,7 @@ def _file(p, data, note, after=None):
                 n += 1
             dest = "%s-%d%s" % (stem, n, ext)
         tmp = dest + ".tmp"
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, dest)
@@ -428,7 +453,7 @@ def _read(data):
             d = m.group(1).rstrip(".,;)]")
             if d.lower() not in seen:
                 seen.add(d.lower()); dois.append(d)
-    title = r["meta_title"] if len(r["meta_title"]) >= 8 and not r["meta_title"].lower().endswith((".pdf", ".docx", ".tex", ".doc")) else r["headline"]
+    meta_title = r["meta_title"] if len(r["meta_title"]) >= 8 and not r["meta_title"].lower().endswith((".pdf", ".docx", ".tex", ".doc")) else ""
     first = ""
     try:
         import pymupdf
@@ -442,8 +467,32 @@ def _read(data):
     got = pdfmeta.read(data)                        # what the first page prints: the authors with their affiliations, the conference in the footer…
     if kind is None and got["kind"]:
         kind, venue = got["kind"], got["venue"]
-    return {"dois": dois[:4], "title": re.sub(r"\s+", " ", title or got["title"] or "").strip(), "pages": r["pages_read"], "scan": bool(r["pages_read"] and r["scans"] * 2 >= r["pages_read"] and r["words"] < 60),
-            "kind": kind, "venue": venue, "label": label, "got": got}
+    title = _pick_title(meta_title, got["title"], r["headline"], first)
+    return {"dois": dois[:4], "title": re.sub(r"\s+", " ", title or "").strip(), "pages": r["pages_read"], "scan": bool(r["pages_read"] and r["scans"] * 2 >= r["pages_read"] and r["words"] < 60),
+            "kind": kind, "venue": venue, "label": label, "got": got, "text": r["text"][:30000]}
+
+
+def _pick_title(meta_title, layout_title, headline, first_page):
+    """The PDF's title. The title embedded in the file's metadata is used only when the first page prints it: it is often something else ("Microsoft Word -
+    draft3", or LaTeX spacing such as "12plus3minus7…" that hyperref copied in front of the title). Otherwise the page's largest text, then the title read from the
+    page's layout (pdfmeta); the metadata title only when the page gives nothing (a scan)."""
+    if meta_title and first_page and identity.title_score(meta_title, first_page) >= identity.TITLE_FULL:
+        return meta_title
+    return headline or layout_title or meta_title
+
+
+def title_fits(record_title, pdf_title):
+    """Is record_title the title the PDF prints, not merely a title whose words are in it? The same content words, or the same main title (long enough
+    to identify a paper) with or without a subtitle. "Epistemic Warrant" (a book chapter) is in "Epistemic Warrant for LLM Recommendations" but is not its title. True when
+    either title is unknown: there is nothing to tell them apart."""
+    a, b = set(identity.content_words(pdf_title or "")), set(identity.content_words(record_title or ""))
+    if not a or not b or a == b:
+        return True
+    for x, y in ((pdf_title, record_title), (record_title, pdf_title)):
+        main = identity.main_title(x)
+        if main != x and identity.squash(main) == identity.squash(identity.main_title(y)) and not identity.is_short(main):
+            return True                                # (one without its subtitle, or both with the same main title and another subtitle: a version of the same work)
+    return len(a & b) / len(a | b) >= TITLE_FIT
 
 
 def page_details(got, note=""):
@@ -507,8 +556,15 @@ def analyse_pdf(data, filename="paper.pdf", use_ai=None):
             info["kind"], info["venue"] = got["kind"], got["venue"]
         if not guess_from_pdf and got.get("title"):
             guess = got["title"]
-    pick = 0 if cands and cands[0]["verdict"] != "mismatch" else -1
+    for c in cands:
+        c["title_fits"] = not guess_from_pdf or title_fits(c["title"], guess) or (c["doi_printed"] and identity.title_score(c["title"], info["text"]) >= identity.TITLE_FULL)
+        # (a record found by a DOI the PDF prints: its title is the PDF's, or is printed in full on its first pages; a long title cut off in the headline, or set in
+        #  small capitals ("R EVIEW M ODERATION"), still counts; a stale record whose title is not on the PDF does not)
+    pick = 0 if cands and cands[0]["verdict"] != "mismatch" and cands[0]["title_fits"] else -1
     hint = ""
+    if pick < 0 and cands and cands[0]["verdict"] != "mismatch":
+        # the record's title is on the PDF but is not the PDF's title: a shorter or another paper sharing words with it (it stays in the list to choose by hand)
+        hint = "Crossref's closest record is titled “%s”, which is not this PDF's title: check before using it." % cands[0]["title"][:120]
     if pick == 0 and info["kind"] == "preprint" and cands[0]["kind"] == "journal" and cands[0]["source"] == "title" and not cands[0]["doi_printed"]:
         # the PDF is stamped as a preprint (arXiv, NBER, SSRN) and the record was found only by its title: that is the published version, not this PDF
         hint = "Crossref has a published version in %s; this PDF looks like the %s preprint." % (cands[0]["journal"] or "a journal", info["venue"] or "")
@@ -524,10 +580,13 @@ def analyse_pdf(data, filename="paper.pdf", use_ai=None):
             hint = "The PDF says it is %s." % ("an %s preprint" % info["venue"] if info["kind"] == "preprint" and info["venue"] in ("arXiv",) else "a %s working paper" % info["venue"].replace(" Working Papers", "") if info["kind"] == "preprint" and info["venue"] else
                                              "a preprint" if info["kind"] == "preprint" else "a conference paper" if info["kind"] == "conference" else "a " + (info["label"] or "report").lower())
     ex = _existing({"doi": top.get("doi"), "title": top.get("title")})
+    gone = "" if ex else (_missing({"doi": top.get("doi"), "title": top.get("title")}) or "")
+    if gone:                                             # (said first: it decides where the PDF goes)
+        hint = ("Your library lists this paper but its PDF is missing: this PDF will be put back in its place, with its notes and folders." + (" " + hint if hint else ""))
     return {"token": _stage(data), "name": filename, "pdf": {"title": guess, "dois": info["dois"], "pages": info["pages"], "scan": info["scan"], "kind": info["kind"], "venue": info["venue"], "label": info["label"],
                                                              "details": page_details(got, ai_note)},
             "candidates": cands, "pick": pick, "kind": kind or "journal", "kind_hint": hint,
-            "confidence": "none" if not cands else "high" if pick == 0 and _strong(cands[0]) else "check", "existing": ex or ""}
+            "confidence": "none" if not cands else "high" if pick == 0 and _strong(cands[0]) and cands[0]["title_fits"] else "check", "existing": ex or "", "missing": gone}
 
 
 def _replace(ex, data, title, authors, det, f):
@@ -601,6 +660,8 @@ def confirm(token, fields):
             data = fh.read()
         p = _paper(meta, kind)
         ex = _existing(p) if f.get("replace") else None
+        if not ex:
+            ex = _missing(p)                             # your library has this paper but not its PDF: the PDF goes back in its place, with its notes and folders
         if ex:
             import books
             if books.is_book(ex):                        # (a book is never replaced from a paper drop: it is "already in your library")

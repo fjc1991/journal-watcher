@@ -2,6 +2,15 @@
 
 Release notes: `.github/workflows/release.yml` reads the bullets under the heading of the version being released (`## 1.2.0`) and shows them in the app's "Update available" dialog.
 
+## 1.4.6
+
+- **A paper whose PDF went missing is added again.** Dropping a PDF of a paper whose library entry had lost its PDF (for example one that never arrived through Dropbox) was answered "already in your library", nothing was added, and its folders pointed at a paper that could not open ("no such paper"). The PDF is now added and the entry is updated, not doubled.
+- **The right title, and no wrong record chosen for you.** The title hidden in a PDF's file details is used only when the first page prints it, so drafts no longer come in as "WITS_2026_submission_final" or with LaTeX leftovers in front of the title. Short words, author names and "Abstract" no longer slip in or out of titles. A Crossref record is chosen for you only when its title is the PDF's title: a book chapter called "Epistemic Warrant" is no longer picked for "Epistemic Warrant for LLM Recommendations". It is still listed, with a note, to pick by hand.
+- **Authors with accented names, and fewer crashes.** Names written by LaTeX with the accent apart ("H¨useyin", "Jo˜ao") are read as one name, so second authors are no longer lost. A PDF whose author line had extra spaces stopped the import with an error; it is read now. A footnote is no longer taken for an author's city.
+- **No empty folders.** A weekly check made a month and journal folder for every paper it looked at, even when no PDF came; those empty folders (for example 1986-01) are no longer made, and a folder emptied by a delete goes too.
+- **Check my PDFs uses the Bin.** A PDF it takes out is in Library › Bin for 7 days, where you can put it back, and then it is let go; before, it stayed in the data folder for ever and the Bin did not show it.
+- **What each computer did, in your data folder.** Besides the log on each computer, the same lines now go into your data folder's Logs folder, one folder per computer and one file per month, so every computer sharing a library can see what each one did: what you did in the app, papers added and deleted, weekly checks and what they found, AI jobs and their cost, errors. Nothing is sent anywhere, and notes and keys are never written.
+
 ## 1.4.5
 
 - **A diagnostic log on each computer, and Copy diagnostics.** Journal Watcher now notes what happens to your PDFs and your library: each PDF it adds (where it was written and its size on disk), each library entry and whether its PDF was there when it was written, each PDF replaced, moved, deleted or put back, and every error. At start-up it also notes the library entries whose PDF is not on this computer (for example, still syncing). Settings → About & updates → Diagnostics → Copy diagnostics puts the log on your clipboard to paste into a message. Nothing in it is sent anywhere, it holds file names and titles but never your notes, summaries or API keys, and in the Mac app it is kept outside your data folder, so Dropbox does not carry it.

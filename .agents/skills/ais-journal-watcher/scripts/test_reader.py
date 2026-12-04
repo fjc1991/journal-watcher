@@ -3922,6 +3922,16 @@ print("OK")
             assert importer.check_existing("10.5555/new-doi", t_nodoi), "a paper filed without a DOI is found once Crossref supplies one"
             assert importer.check_existing("10.5555/other", t_doi) == "", "a different DOI is a different paper"
             assert importer.check_existing("", "No Such Paper In The Library At All") == ""
+            # --- a row whose PDF has gone is not a copy you have: the next drop files the PDF again in its place (the 76 WITS rows of 26 Nov 2026, whose session folders then pointed at nothing)
+            t_gone = "A Paper Whose PDF Went Missing After It Was Filed"
+            r_gone = importer.confirm(importer.analyse_pdf(pdf(t_gone, salt="g1"), "g.pdf")["token"], {"title": t_gone, "source": "hand"})
+            os.remove(os.path.join(importer.dl.ROOT, r_gone["file"]))
+            assert importer.check_existing("", t_gone) == "", "a row without its PDF is not 'already in your library'"
+            a_gone = importer.analyse_pdf(pdf(t_gone, salt="g1"), "g.pdf")
+            assert a_gone["existing"] == "" and a_gone["missing"] == r_gone["file"] and "PDF is missing" in a_gone["kind_hint"], a_gone
+            r_back = importer.confirm(a_gone["token"], {"title": t_gone, "source": "hand"})              # (no Replace ticked: the missing PDF goes back in its place all the same)
+            assert r_back["replaced"] and r_back["undo"] is None and r_back["file"] == r_gone["file"] and os.path.isfile(os.path.join(importer.dl.ROOT, r_gone["file"])), r_back
+            assert sum(1 for r in importer.library_rows() if r["title"] == t_gone) == 1, "the row is kept, not doubled"
 
             # --- the journal you confirmed is kept; a publisher's shared DOI prefix does not change it
             jf = lambda doi, cont, issn=(): importer.journal_for({"doi": doi, "container": cont, "issn": list(issn)})
@@ -6504,6 +6514,136 @@ print("OK")
           "the file's own author field is not used; the AI is asked only when the rules are not sure, only when it is switched on, and cannot add what the page does not print; details are kept beside the PDF, survive a change "
           "of type, and a corrected title or author list is shown without rewriting what names the paper in the index", t_pdfmeta)
 
+    def t_titles_read_and_matched():
+        """WITS 2026 (1 Dec 2026): the title in a PDF's metadata used even when the page does not print it ("12plus3minus7…" from LaTeX, "WITS_2026_submission_final");
+        short words ("on", "a") and the byline in the page's headline; a Crossref record whose title is only inside the PDF's ("Epistemic Warrant" for "Epistemic Warrant
+        for LLM Recommendations") or another paper's preselected; a footnote taken for a place; author marks measured before the spaces were collapsed (IndexError)."""
+        import pymupdf, importer as im, identity as idn, pdfmeta as pm
+        filler = "We study how people decide whether to rely on a recommendation when the evidence behind it cannot be checked. " * 30
+
+        def paper(meta_title, words, byline, more=()):
+            d = pymupdf.open(); d.set_metadata({"title": meta_title}); pg = d.new_page(width=612, height=792); x = 72
+            for w in words:                                      # each word its own span, as some LaTeX output is
+                pg.insert_text((x, 80), w, fontsize=14, fontname="hebo"); x += 9 * len(w) + 6
+            pg.insert_text((72, 104), byline, fontsize=14, fontname="helv")
+            for k, t in enumerate(more):
+                pg.insert_text((72, 128 + 20 * k), t, fontsize=14, fontname="hebo")
+            pg.insert_textbox(pymupdf.Rect(72, 200, 540, 760), filler, fontsize=10)
+            for _ in range(40):
+                d.new_page().insert_textbox(pymupdf.Rect(60, 60, 540, 780), "\n".join(os.urandom(20).hex() for _ in range(60)), fontsize=8)
+            data = d.tobytes(); d.close(); return data
+        T = "Recommending on a Data Diet"
+        data = paper("12plus3minus7plus36.5plus3.5minus" + T, T.split(), "Ann Lee, Bob Ray", more=["Abstract"])
+        assert idn.read_pdf(data)["headline"] == T, idn.read_pdf(data)["headline"]          # short words kept; the regular byline and a bold "Abstract" left out
+        assert im._read(data)["title"] == T, im._read(data)["title"]                          # the metadata title is not printed on the page: not used
+        good = paper(T + " for Privacy", (T + " for Privacy").split(), "Ann Lee")
+        assert im._read(good)["title"] == T + " for Privacy"                                   # a metadata title the page prints is still used
+        assert im._pick_title("", "", "", "") == "" and im._pick_title("Scan Title Here", "", "", "") == "Scan Title Here"
+
+        fits = [("Epistemic Warrant", "Epistemic Warrant for LLM Recommendations", False),
+                ("Measuring Firm-Level Adoption of Generative AI in Switzerland", "Measuring Firm-Level AI Adoption from SEC Filings: An LLM-Based Design Artifact", False),
+                ("From Model Explanation to Data Misinterpretation: Uncovering the Pitfalls", "From Model Explanation to Data Misinterpretation: A Cautionary Analysis", True),
+                ("The Impact of Generative AI on Skill Demand", "The Impact of Generative AI on Skill Demand: Evidence from Job Postings", True),
+                ("Sharing the Spotlight", "Sharing the Spotlight: The Impact of Credit Systems on Online Creator Collaboration", False),
+                ("Generative AI: Evidence from Firms", "Generative AI: Evidence from Workers", False), ("Any Title At All", "", True)]
+        for rec, pdf_t, want in fits:
+            assert im.title_fits(rec, pdf_t) is want, (rec, pdf_t, want)
+
+        orig = (im.crossref_search, im.crossref_meta)
+        try:                                                      # a record whose title is only part of the PDF's is listed, not preselected, and the dialog says why
+            im.crossref_meta = lambda d: None
+            im.crossref_search = lambda t, rows=4, strict=False: [{"title": "Recommending on", "authors": [], "doi": "10.5555/short", "type": "book-chapter", "pub_date": "2012"}]
+            a = im.analyse_pdf(data, "x.pdf", use_ai=False)
+            assert a["candidates"] and a["candidates"][0]["verdict"] != "mismatch" and a["pick"] == -1 and a["confidence"] == "check", a
+            assert "not this PDF's title" in a["kind_hint"], a["kind_hint"]
+            im.discard([a["token"]])
+            im.crossref_search = lambda t, rows=4, strict=False: [{"title": T, "authors": ["Ann Lee", "Bob Ray"], "doi": "10.5555/same", "type": "journal-article", "pub_date": "2024"}]
+            a = im.analyse_pdf(data, "x.pdf", use_ai=False)
+            assert a["pick"] == 0 and a["candidates"][0]["title_fits"], a                  # the record that is the paper is still preselected
+            im.discard([a["token"]])
+        finally:
+            im.crossref_search, im.crossref_meta = orig
+
+        for raw, want in (("H\u00a8useyin Tanriverdi", "H\u00fcseyin Tanriverdi"), ("Sof\u00b4\u0131a Calder\u00b4on", "Sof\u00eda Calder\u00f3n"), ("Jo\u02dcao", "Jo\u00e3o"),
+                          ("Gon\u00b8calves", "Gon\u00e7alves"), ("Giuffr`e", "Giuffr\u00e8"), ("Wenner\u02daas", "Wenner\u00e5s"), ("\u00b4Alvaro", "\u00c1lvaro"),
+                          ("use `code` here", "use `code` here"), ("x \u00b8 y", "x \u00b8 y"), ("plain", "plain")):      # LaTeX's accents set apart from their letter
+            assert idn.join_accents(raw) == want and pm._sp(raw) == want, (raw, idn.join_accents(raw), want)
+        assert not pm._is_place("*The bulk of the work was done by a student.") and pm._is_place("Lisbon, Portugal") and pm._is_place("United Kingdom")
+        line = pm._Line(0, 0, 100, 10, 10, False, "Ann Lee Bob Ray", [(4, "1"), (99, "2")], 0)        # a mark set past the end of the line: no IndexError
+        pm._split_names(line)
+        d = pymupdf.open(); pg = d.new_page(); tw = pymupdf.TextWriter(pg.rect); hv = pymupdf.Font("helv")
+        for t, size, dy in (("Ann  Lee", 12, 0), ("1", 7, -4), ("  Bob   Ray", 12, 4), ("2", 7, -4)):     # runs of spaces before each raised mark, on one line
+            x, y = tw.last_point if t != "Ann  Lee" else (72, 100)
+            tw.append((x, y + dy), t, font=hv, fontsize=size)
+        tw.write_text(pg)
+        ln = [l for l in pm._lines(pg, 0) if "Lee" in l.text][0]
+        assert ln.text == "Ann Lee Bob Ray" and [a for a, _ in ln.sups] == [7, 15], (ln.text, ln.sups)      # each mark right after its name in the cleaned text
+        d.close()
+    check("titles: the metadata title only when the page prints it; the headline keeps short words and leaves out the byline and 'Abstract'; a Crossref record is preselected only if its title is the PDF's; "
+          "a footnote is no place; author marks are placed in the cleaned line (no IndexError)", t_titles_read_and_matched)
+
+    def t_no_empty_folders():
+        """A scan worked out each paper's path and made its month and journal folders before any PDF was found, so papers that were never downloaded left
+        empty folders behind (151 in one library, 1 Dec 2026: 1986-01, 1995-08/Econometric Theory…). Folders are now made when a PDF is written, and a
+        folder the app empties (a delete, a PDF set aside by Check my PDFs, a failed write) goes with its month if nothing else is in it."""
+        import download as dl2
+        p = {"title": "A Paper Nobody Could Download", "journal": "Journal Of Nowhere", "abbr": "JN", "doi": "10.5555/nowhere", "pub_date": "1986-01-15"}
+        real = dl2._download_paper
+        try:
+            dl2._download_paper = lambda *a, **k: (False, None, "no route found a PDF")
+            assert dl2.download_paper(p, {})[0] is False
+            assert not os.path.exists(os.path.join(dl2.PAPERS, "1986-01")), "a paper with no PDF leaves no month or journal folder"
+            def found(p_, env, dry=False, browser=None):
+                path_ = dl2.out_path(p_); open(path_, "wb").write(b"%PDF"); return True, path_, "test"
+            dl2._download_paper = found
+            ok, got, _ = dl2.download_paper(p, {})
+            assert ok and os.path.isfile(got), "a paper that came keeps its folder"
+            os.remove(got); dl2.prune_empty(got)
+        finally:
+            dl2._download_paper = real
+        os.makedirs(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")); open(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal", "k.pdf"), "wb").write(b"%PDF")
+        os.makedirs(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal")); open(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal", ".DS_Store"), "wb").write(b"x")
+        assert dl2.prune_empty(os.path.join(dl2.PAPERS, "1986-02", "Empty Journal", "gone.pdf")) == [os.path.join("1986-02", "Empty Journal")]   # (only .DS_Store: empty)
+        assert os.path.isdir(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")), "a month with something left in it stays"
+        os.makedirs(os.path.join(dl2.PAPERS, "_removed", "x", "y"))
+        assert dl2.prune_empty(os.path.join(dl2.PAPERS, "_removed", "x", "y")) == [] and os.path.isdir(os.path.join(dl2.PAPERS, "_removed", "x", "y")), "only month folders"
+        assert dl2.prune_empty(dl2.PAPERS) == [] and os.path.isdir(dl2.PAPERS)
+        os.remove(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal", "k.pdf"))
+        assert dl2.prune_empty(os.path.join(dl2.PAPERS, "1986-02", "Kept Journal")) == [os.path.join("1986-02", "Kept Journal"), "1986-02"] and not os.path.exists(os.path.join(dl2.PAPERS, "1986-02"))
+        shutil.rmtree(os.path.join(dl2.PAPERS, "_removed", "x"))
+    check("folders: a scan makes no month or journal folder for a paper it does not download, and a folder the app empties goes with its month", t_no_empty_folders)
+
+    def t_shared_log():
+        """Each computer writes what it does into the data folder too (Logs/<computer name> (<id>)/<YYYY-MM>.jsonl), so the computers sharing a library through
+        Dropbox can each read what every one of them did; each line names the computer and the version, and a key is never written."""
+        import time, diaglog as dg, syncinfo as si, activity as act, glob as gl
+        ROOT = paths.ROOT
+        me = si.me()
+        dg.event("test.shared", file="Papers/2026-12/x.pdf", note="sk-ant-" + "a" * 20)
+        j = act.start("card", "Card · A shared-log test"); j.cost = 0.0123; j.finish("done")
+        d = dg.shared_dir()
+        assert os.path.basename(d) == "%s (%s)" % (dg._whoami()["folder"].rsplit(" (", 1)[0], me["id"][:6]) and os.path.dirname(d) == os.path.join(ROOT, "Logs"), d
+        f = os.path.join(d, time.strftime("%Y-%m") + ".jsonl")
+        lines = [json.loads(x) for x in open(f, encoding="utf-8")]
+        mine = [x for x in lines if x["kind"] == "test.shared"][-1]
+        clean = dg._whoami()["name"]                    # (the name as it can name a folder: safe characters, no leading dots, at most 40)
+        assert mine["computer_id"] == me["id"][:8] and mine["computer"] == clean and clean and len(clean) <= 40 and mine["version"] and mine["note"] == "[a key, not logged]", mine
+        dg._who.clear(); keep_ = si.me
+        try:
+            si.me = lambda: {"id": "", "name": "../../outside"}
+            assert os.path.dirname(dg.shared_dir()) == os.path.join(ROOT, "Logs") and ".." not in os.path.basename(dg.shared_dir()), dg.shared_dir()     # a name never leads out of Logs/
+        finally:
+            si.me = keep_; dg._who.clear()
+        job = [x for x in lines if x["kind"] == "ai.job" and x.get("label") == "Card · A shared-log test"][-1]
+        assert job["cost"] == 0.0123 and job["status"] == "done", job
+        assert os.path.exists(os.path.join(ROOT, "Logs", "README.txt")) and gl.glob(os.path.join(ROOT, "Logs", "*", "*.jsonl"))
+        os.environ["JW_SHARED_LOG"] = "0"
+        try:
+            n = len(open(f, encoding="utf-8").readlines()); dg.event("test.off"); assert len(open(f, encoding="utf-8").readlines()) == n, "JW_SHARED_LOG=0 turns it off"
+        finally:
+            os.environ.pop("JW_SHARED_LOG", None)
+    check("log: what each computer does is also written into the data folder (Logs/<computer>/<month>.jsonl), one writer per file, with the computer and version, keys masked", t_shared_log)
+
     def t_watchlist():
         """Settings → Journals & interests: the shipped list, adding what your list lacks without touching yours, the two switches, and topics checked before they are written."""
         import watchlist as wl, re as _re
@@ -8634,13 +8774,15 @@ print("OK")
             rows = list(csv.DictReader(open(os.path.join(root, "Papers", "_index.csv"))))
             r = [x for x in rows if x["doi"] == "10.1287/mnsc.2024.0002"][0]
             assert r["status"] == "removed" and r["file"] == "" and "kept in Papers/_removed/" in r["note"] and [x for x in rows if x["doi"] == ID_D][0]["status"] == "ok", rows
+            und = json.load(open(os.path.join(os.path.dirname(moved[0]).split("/Papers/_removed/")[0], "Papers", "_removed", moved[0].split("/Papers/_removed/")[1].split("/")[0], "_undo.json")))
+            assert und["kind"] == "paper" and und["row"]["status"] == "ok" and und["row"]["file"] == rel("wrong.pdf") and und["keep"] == 7 and len(und["files"]) == 4, und      # the Bin's record: listed, put back, let go after 7 days
             assert sorted(x["file"].split("/")[-1] for x in idt.audit()) == ["outside.pdf", "right.pdf"]        # the library has forgotten it (the planted row is still there, untouched)
         finally:
             paths.ROOT, paths.PAPERS, idt.KEPT = saved
             os.unlink(root); shutil.rmtree(real, ignore_errors=True)
 
     check("identity audit: lists the PDFs in a library that are not the paper they are filed under (worst first), changes nothing", t_identity_audit)
-    check("check my PDFs: a PDF you marked as right is not read again until it changes; a wrong one is moved aside with its notes, summary and card (never deleted) and the library forgets it; anything outside the library is refused", t_identity_remove)
+    check("check my PDFs: a PDF you marked as right is not read again until it changes; a wrong one goes to the Bin with its notes, summary and card (put back from there, let go after 7 days) and the library forgets it; anything outside the library is refused", t_identity_remove)
 
     def t_link_follow():
         from playwright.sync_api import sync_playwright
@@ -8924,7 +9066,9 @@ print("OK")
                     self.send_response(404); self.end_headers(); return
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         STATE = {}
-        srv_ = ThreadingHTTPServer(("127.0.0.1", 0), OA); threading.Thread(target=srv_.serve_forever, daemon=True).start()
+        class OAServer(ThreadingHTTPServer):
+            request_queue_size = 64                   # (fill_abstracts asks 8 at once; with the default queue of 5 a busy Mac refused some, and their abstracts stayed empty)
+        srv_ = OAServer(("127.0.0.1", 0), OA); threading.Thread(target=srv_.serve_forever, daemon=True).start()
         old_url, old_key = os.environ.get("JW_OPENALEX_URL"), os.environ.get("OPENALEX_API_KEY")
         os.environ["JW_OPENALEX_URL"] = "http://127.0.0.1:%d/" % srv_.server_address[1]
         os.environ.pop("OPENALEX_API_KEY", None)

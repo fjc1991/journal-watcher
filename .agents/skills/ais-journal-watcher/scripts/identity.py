@@ -44,6 +44,7 @@ REF_AFTER_WORDS = 150   # a "References" heading counts only after this many wor
 
 STOP = set("the a an of and in on for to from with by at as or is are be".split())
 REFHEAD = re.compile(r"^\s*(?:(?:\d+|[ivxlc]+)[.)]?\s*)?(?:r\s?eferences?(?:\s+and\s+notes)?|notes\s+and\s+references|bibliography|works\s+cited|literature\s+cited)\s*:?\s*$", re.I | re.M)
+SECTION_HEAD = re.compile(r"^(?:\d+\.?\s*)?(?:abstract|introduction|keywords?|key\s+words)\s*[.:—–-]?$", re.I)     # set in the title's size on some first pages, never part of it
 DOI_TOKEN = re.compile(r"10\.\d{4,9}/\S+")
 LIGATURES = re.compile(r"ffi|ffl|fi|fl|ff")       # a PDF text layer often loses these glyphs: both sides drop them, so a title still matches
 COMPANION = re.compile(r"\b(online\s+appendix|appendix\s+to|supplement(?:ary|al)?|e-?\s?companion|supporting\s+information|erratum|corrigendum|correction\s+to|comment\s+on|"
@@ -54,6 +55,24 @@ _SPECIAL = str.maketrans({"ø": "o", "đ": "d", "ł": "l", "ı": "i", "ð": "d",
 
 
 # --- text helpers ---------------------------------------------------------------------------------------------------------------------------------------------------
+_SPACING_ACCENT = {"\u00a8": "\u0308", "\u00b4": "\u0301", "`": "\u0300", "\u02c6": "\u0302", "\u02dc": "\u0303", "\u02da": "\u030a", "\u02c7": "\u030c", "\u02d8": "\u0306"}
+_ACCENT_BEFORE = re.compile("(?<=[^\\W\\d_])([\u00a8\u00b4`\u02c6\u02dc\u02da\u02c7\u02d8])([A-Za-z\u0131\u0237])|(?<![^\\W\\d_])([\u00a8\u00b4\u02c6\u02dc\u02da\u02c7\u02d8]) ?([A-Za-z\u0131\u0237])")
+_CEDILLA = re.compile("([cCsStT]) ?\u00b8|\u00b8 ?([cCsStT])")      # (set after its letter, or before it)
+
+
+def join_accents(s):
+    """Accents that LaTeX set as characters of their own, before their letter: "H¨useyin" -> "Hüseyin", "Sof´ıa" -> "Sofía", "Jo˜ao" -> "João", "c¸" -> "ç". A PDF's text
+    layer often has them so, and a name read with the accent apart is two words. A backtick is joined only inside a word ("Giuffr`e")."""
+    if not s or not any(c in s for c in "\u00a8\u00b4`\u02c6\u02dc\u02da\u02c7\u02d8\u00b8"):
+        return s
+
+    def one(m):
+        acc, letter = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        return unicodedata.normalize("NFC", {"\u0131": "i", "\u0237": "j"}.get(letter, letter) + _SPACING_ACCENT[acc])
+    s = _ACCENT_BEFORE.sub(one, s)
+    return _CEDILLA.sub(lambda m: unicodedata.normalize("NFC", (m.group(1) or m.group(2)) + "\u0327"), s)
+
+
 def fold(s):
     """Lower-case, no accents, ligatures spelled out (ﬁ -> fi), soft hyphens and apostrophes removed (O'Brien -> obrien, Møller -> moller)."""
     s = unicodedata.normalize("NFKD", (s or "").lower().translate(_SPECIAL))
@@ -113,11 +132,15 @@ def read_pdf(data):
             for b in d[first_body or 0].get_text("dict", flags=flags)["blocks"]:         # the title page, not a cover sheet
                 for ln in b.get("lines", []):
                     for sp in ln["spans"]:
-                        if len(sp["text"].strip()) > 2:
-                            spans.append((sp["size"], sp["text"].strip()))
-            if spans:
-                top = max(s for s, _ in spans)
-                headline = " ".join(t for s, t in spans if s >= top - 0.5)[:140]
+                        if sp["text"].strip():
+                            spans.append((sp["size"], sp["text"].strip(), bool(sp.get("flags", 0) & 16) or "bold" in sp.get("font", "").lower()))
+            sized = [s for s, t, _ in spans if len(t) > 2]                   # (the largest size of real text: not a big ornament or a lone mark)
+            if sized:
+                top = max(sized)
+                big = [(t, b) for s, t, b in spans if s >= top - 0.5 and (len(t) > 2 or t.isalpha()) and not SECTION_HEAD.match(t)]      # short words of the title ("on", "a") stay: a PDF may set each word apart
+                if any(b for _, b in big) and not all(b for _, b in big):
+                    big = [(t, b) for t, b in big if b]       # a bold title with its byline in the same size: the bold part is the title
+                headline = join_accents(" ".join(t for t, _ in big))[:140]
         return {"text": text, "meta": meta, "meta_title": (md.get("title") or "").strip(), "headline": headline, "pages_read": read, "scans": scans, "words": len(text.split())}
 
 
@@ -318,7 +341,9 @@ def remove(file):
 
 
 def _remove(file):
-    """Take a PDF out of the library without deleting anything: the PDF and its notes, summary, card and skim files move to Papers/_removed/<time>/ (same sub-folders),
+    """Take a PDF out of the library into the Bin: the PDF and its notes, summary, card and skim files move to Papers/_removed/deleted-<time>-<id>/ (same sub-folders) with
+    the Bin's record (deletion.py), so the Bin lists it, puts it back if the check was wrong, and lets it go after its days like anything else you delete (a folder
+    named only by its time, as before 1.4.6, was never listed nor let go),
     and its row in Papers/_index.csv becomes status "removed" (so the library no longer lists it and a download can try again). Returns the row's data for a new download
     ({title, doi, authors, journal, date}) and where the files went."""
     import download as dl                                  # (INDEX_COLS; imported here: download imports this module)
@@ -338,8 +363,10 @@ def _remove(file):
     row = mine[0]
     import kinds
     side = kinds.read_sidecar(pdf, dl.index_key(row))             # (its kind goes with the new download)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    dest_root = os.path.join(base, "_removed", stamp)
+    import deletion                                               # (the Bin; imported here: it imports download, which imports this module)
+    was = dict(row)                                               # (the row as it was: what the Bin puts back)
+    token = deletion._token("deleted")
+    dest_root = os.path.join(base, "_removed", token)
     moves = []
     for src in [pdf] + ns.sidecars(pdf):
         rel = os.path.relpath(src, base)
@@ -351,6 +378,13 @@ def _remove(file):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.move(src, dst)
         moved.append(os.path.relpath(dst, root))
+    dl.prune_empty(pdf)                                           # (its month and journal folders, if it was the last thing in them)
+    try:
+        with open(os.path.join(dest_root, "_undo.json"), "w", encoding="utf-8") as f:
+            json.dump({"token": token, "file": file, "title": row.get("title") or "", "kind": "paper", "when": time.time(), "keep": deletion.KEEP_DAYS, "row": was,
+                       "folders": [], "state": None, "files": [os.path.relpath(dst, os.path.join(base, "_removed", token)) for _, dst in moves], "why": "Check my PDFs"}, f, ensure_ascii=False)
+    except OSError:
+        pass                                                      # (the files are kept all the same; the Bin does not list them)
     try:
         import diaglog
         diaglog.event("pdfcheck.removed", file=os.path.relpath(pdf, root), moved_to=moved[:1])
