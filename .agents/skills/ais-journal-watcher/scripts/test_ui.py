@@ -2669,7 +2669,7 @@ pl.FEED_HOST_PAUSE = 0                                                          
             page.fill("#ask-q", "How many firms are on the platform?"); page.click('#reader [data-k="send"]'); page.wait_for_selector(".ask-turn [data-t='regen']", timeout=30000); page.click("#aibtn"); page.wait_for_selector("#aitray:not(.hide) .at-job.done")
             check("a finished job stays in the list with what it cost and a way back to it", page.locator("#aitray .at-job.done").count() >= 1 and page.locator("#aitray .at-job.done [data-at=open]").count() >= 1 and "$" in page.inner_text("#aitray .at-job.done .at-c"))
             # like downloads: a second question while the first is still being written, and the page closed in the middle
-            page.keyboard.press("Escape")
+            page.click("#aibtn"); page.wait_for_selector("#aitray.hide", state="attached")      # (the tray closed by its own button: Escape would close the paper too)
             n_t0 = page.locator(".ask-turn").count()
             page.fill("#ask-q", "SLOW keep writing while I ask another"); page.click('#reader [data-k="send"]')
             page.wait_for_function("document.querySelectorAll('.ask-turn').length === %d" % (n_t0 + 1))
