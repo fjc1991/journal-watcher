@@ -4,6 +4,7 @@
 // Server: GET/POST /api/folder/workspace, GET /api/folder/workspace/sources, GET /api/export/workspace.
 import {$, $$, esc, ico, api, toast, notifyError, debounce, clamp, md, uid} from "./state.js";
 import {Viewport, Links, Frames} from "./board.js";
+import * as MC from "./makecards.js";
 
 let ctx = null;
 const W = {fid: null, el: null, doc: null, rev: 0, src: null, tab: "hl", q: "", view: "board", undo: [], redo: [], kind: null, t: 0, saving: false, again: false};
@@ -61,8 +62,14 @@ function list() {
     if (!rows.length) return "";
     return `<div class="ws-pg"><div class="ws-pt">${esc(p.cite)} <small>${rows.length}</small></div>${rows.map(r => { const i = items.push(r) - 1; return `<div class="ws-it" draggable="true" data-it="${i}" title="Click to add it to the board, or drag it there">${r.kind && r.kind !== "highlight" && r.type === "excerpt" ? `<span class="of-badge">${esc(r.kind)}</span> ` : ""}${esc(r.text.length > 170 ? r.text.slice(0, 170) + "…" : r.text)}${r.page ? ` <small>p. ${r.page}</small>` : ""}</div>`; }).join("")}</div>`;
   }).join("");
-  box.innerHTML = html || `<div class="pmeta" style="padding:10px">${W.q ? "Nothing matches." : W.tab === "hl" ? "No highlights in this folder’s papers yet. Highlight in the reader, or use Card lines." : W.tab === "ln" ? "No paper card yet: make cards in the Evidence tab." : "No papers."}</div>`;
+  const nocard = W.tab === "ln" ? W.src.filter(p => !p.card).length : 0;
+  const mk = nocard ? `<div class="pmeta" style="padding:6px 10px">${nocard} paper${nocard === 1 ? " has" : "s have"} no card yet. ${MC.html(W.fid, nocard, undefined, {soft: true})}</div>` : "";
+  box.innerHTML = mk + (html || `<div class="pmeta" style="padding:10px">${W.q ? "Nothing matches." : W.tab === "hl" ? "No highlights in this folder’s papers yet. Highlight in the reader, or use Card lines." : W.tab === "ln" ? "No paper card yet." : "No papers."}</div>`);
 }
+addEventListener("jw-cards-made", async e => {          // cards made for this folder: its card lines are listed (the board itself is left as it is)
+  if (!W.el || !W.el.isConnected || e.detail.fid !== W.fid) return;
+  try { W.src = (await api("/api/folder/workspace/sources?id=" + encodeURIComponent(W.fid))).papers; list(); } catch (er) { /* the next visit shows them */ }
+});
 const item = i => items[+i];
 function fromItem(it, x, y) {
   const dup = W.doc.cards.find(c => c.file === it.file && c.type === it.type && c.text === it.text && (c.page || 0) === (it.page || 0));

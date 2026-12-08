@@ -5,6 +5,8 @@ import * as N from "./notes.js";
 import * as C from "./canvas.js";
 import * as AREA from "./area.js";
 import {mdParts, sectionsHtml, wire as wireOut} from "./output.js";
+import * as Jobs from "./jobs.js";
+const LEFT = new Error("left");
 
 let menu, card, run = 0, last = null;
 
@@ -54,22 +56,13 @@ async function explain(t, spec, fresh = false) {
   let text = "", done = null;
   try {
     const image = t.area ? await AREA.areaPng(t.area.page, t.area.rect) : undefined;
-    const r = await fetch("/api/ai/explain", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
-      file: S.file, text: t.text || "", page: t.page || (t.area && t.area.page) || 1, prompt_id: spec.id, custom: spec.custom, image, fresh})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; if (my !== run) { rd.cancel(); return; }
-      buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue;
-        const m = JSON.parse(line);
-        if (m.type === "text") { text += m.delta; body.innerHTML = answerHtml(text); }
-        else if (m.type === "error") throw new Error(m.error);
-        else if (m.type === "done") done = m;
-      }
-    }
-  } catch (e) { if (my === run) body.innerHTML = errBox(e, {retry: 'data-x="again"'}); return; }
+    await Jobs.run("/api/ai/explain", {file: S.file, text: t.text || "", page: t.page || (t.area && t.area.page) || 1, prompt_id: spec.id, custom: spec.custom, image, fresh}, m => {
+      if (my !== run) throw LEFT;                 // (closed, or another passage asked about: the answer goes on in the background and is saved, so asking again is free)
+      if (m.type === "text") { text += m.delta; body.innerHTML = answerHtml(text); }
+      else if (m.type === "error") throw new Error(m.error);
+      else if (m.type === "done") done = m;
+    });
+  } catch (e) { if (e !== LEFT && my === run) body.innerHTML = errBox(e, {retry: 'data-x="again"'}); return; }
   if (my !== run) return;
   meta.textContent = done ? `${done.provider} · ${done.model}${done.cached ? " · cached" : done.cost != null ? " · " + exactCost(done.cost) : ""}` : "";
   const act = $(".ex-act", card); act.classList.remove("hide");

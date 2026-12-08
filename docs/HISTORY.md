@@ -1357,6 +1357,58 @@ A numbered heading, Abstract or Keywords is never kept.
   - the WITS page, which fails on the old reader;
   - eight layouts that must read as they always have; each failed on the first version, the second, or both.
 
+### Item 58. AI jobs like downloads, and "Make N cards" (2026-12-08)
+
+**Asked.** On the Matrix tab: a button that makes the cards of all the papers in one click, instead of opening each paper. And for any AI job: "when one is running I can click on another AI task and it goes in a waiting list rather than me having to sit and wait". The user's choices: the button everywhere the "make cards in the Evidence tab" note appeared; no limit on how many jobs run, "just never block", all at once "like a downloads function on a browser"; and jobs left unfinished at a quit resumed at the next start.
+
+**Why the app blocked.** Each AI answer was a streamed reply to the request that asked for it (`stream_ndjson`). The page held a busy flag while it read the reply. Closing the page closed the connection, and the server took that as Cancel. So one view could not start a second job, and leaving it lost the first.
+
+**The change (server).**
+- **A job runs on a thread of its own** (`run_job`), not in the request. Every message it yields is kept in order in `job.log` (`activity.Job.record`) and sent to the pages as a `jobmsg` event `{id, seq, m}` on the one event stream. A last `{"type": "_end", status}` marks the end.
+- **With the header `X-JW-Detach` the reply is only `{"job": id}`.** Without it the request still streams the messages (tail mode), so callers not moved yet work as before. In both modes a closed connection no longer cancels; Cancel in the tray does.
+- **`GET /api/activity/job?id=&after=N`** gives a job's messages after the Nth, its state and its request body. `POST /api/activity/claim` marks that a page has shown a job's end.
+- **Resume.** A job whose request has a JSON body is written to `ai_jobs.json` in this computer's folder (`activity.STORE`) when it starts, and removed when it ends or is cancelled. At start-up `resume_jobs` posts each one again, four seconds later, with `X-JW-Resume: <first start time>`. Explanations and reference lists (`NOT_RESUMED`) are not kept: they belong to a selection or a file sent once.
+- **No double charge on resume.** A resumed job that asked for fresh answers (`fresh`) still takes an answer from the cache if it was saved after the job first started (`ai.stream`, `fresh_since`, `_written_since`). Without this, a resumed Regenerate would pay again for every answer of its first run.
+- **Chat answers are saved by the server** (`saving_turn`) when they finish, keyed by the job's id, so the page's own save replaces the turn rather than adding a second. A Regenerate names the job of the turn it replaces (else its place).
+- **`GET /api/folder/cards/missing?id=`** counts a folder's papers without a card and estimates what making them costs.
+
+**The change (pages).**
+- **`jobs.js`** starts a job, follows its messages by `seq` (a gap is filled from the backlog; a 5-second check when the stream is quiet), and finds the jobs of a view that no part of the page follows. Following over the one event stream avoids the browser's limit of six connections per host.
+- **Each AI call site was moved to it:** card, skim, summary, explain, listen, paper Ask, folder and library Ask, flashcards, synthesis, related work, claims and their review, matrix, Ideas Lab, chapter summaries.
+  - A view checks that it is still on screen before it draws.
+  - Opened again, it picks up its running job (`Jobs.adopt`), and a paper's Ask shows an answer still being written from its start.
+  - Ask no longer has a busy flag: several questions can be in flight at once.
+- **`makecards.js`** draws "Make N cards · cost" on Matrix, Synthesis, Related work, Workspace (soft: the board is not redrawn, it hears `jw-cards-made`), Ideas Lab and Evidence. One job per folder (`POST /api/ai/cards {folder}`); the tab is redrawn when it ends.
+- **The tray** shows Open for running jobs too, and a "resumed" mark.
+
+**Found while testing.** The page saved its conversation with every turn that had text, including an answer still being written (and the folder Ask marked such a turn finished). After a reload, that half answer was in the file and the running job was shown again beside it, so the question appeared twice. Now:
+- a turn still being written is saved as what it replaces (the earlier answer for a Regenerate, otherwise nothing);
+- a page that picks up a running job reuses a saved turn with that job's id. The server saves the turn at the answer's last piece, a moment before the job ends, so a reload in that gap would otherwise show it twice.
+
+**Decisions.**
+- **Ideas Lab jobs on one folder take turns** (`labRun` / `labNext`), because events, ideas and development all rewrite the same board file. Different folders run at once.
+- **The matrix cannot be edited while it is being filled**, as before. A cell typed during a fill would be overwritten by the fill's save.
+- **Closing Explain or Listen no longer cancels.** The answer is cached, so opening it again is free; Cancel is in the tray.
+- **A "compare with another model" answer is saved by the page only**, as before (it is stored on its turn, not as a turn of its own). New answers and Regenerate are saved by the server.
+- **Left as they were:** the bibliography import's references (tail mode), Discover's related and scope searches, and full-text search, which are not AI jobs of a view.
+
+**Tests.**
+- **Offline:**
+  - `t_jobs_log_store`: the log, `_end`, claim, the store (kept, forgotten at end and at Cancel, given back once, oldest first, a damaged store is empty), and the cache rule for a resumed job.
+  - `t_jobs_server`: a real server with a test route. It covers:
+    - the id at once while the work waits, and two jobs at once;
+    - the backlog from any point, and the old streamed reply;
+    - a closed connection that does not stop the job, and Cancel that does;
+    - an error inside the work, and an explanation that is not kept;
+    - `saving_turn` (added, replaced by job, replaced by place, an empty answer not saved);
+    - `resume_jobs`, and the missing-cards count.
+  - Two rules were undone in turn, and the tests failed each time: the cache rule for a resumed job, and "a closed connection does not cancel". The second first passed when undone, because the job ended before the server's write to the closed socket failed. The test was fixed to write slowly, so the job is still running when the write fails.
+- **Browser:**
+  - Make 1 card on the Matrix tab: one model call, then the Matrix is redrawn without the button.
+  - A second question answered while the first is still being written.
+  - The page closed mid-answer while the server goes on; opened again, the answer is shown from its start and goes on, and the other answer is saved once.
+  - Cancel from the tray reaches the page.
+
 ## 2. How it runs now (CLI agent)
 
 **Claude Sonnet 5.5 (`claude-sonnet-5-5`) via the Claude API is the main model** — `scripts/agent.py`

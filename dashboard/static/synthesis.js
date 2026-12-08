@@ -1,24 +1,30 @@
 // Folder tab "Synthesis": what the folder's papers say together, from their cards. One model call reads every card's notes and returns an overview (the digest), the themes the papers
 // speak to with each paper's position (the map: themes down, papers across, a cell per paper that has something to say) and what is still open (gaps). Every cell and gap points at
 // the notes it rests on (click: the paper opens at that page); the server drops anything that points at a note it was not given, and marks a gap with no note behind it as "not grounded".
-// Saved as Papers/_folders/<id>.synthesis.json. Server: GET /api/folder/synthesis, POST /api/ai/synthesis[/estimate] (stream: status | progress | synthesis | done | error).
+// Saved as Papers/_folders/<id>.synthesis.json. Server: GET /api/folder/synthesis, POST /api/ai/synthesis[/estimate] (a job, jobs.js: status | progress | synthesis | done | error; it goes on if you leave the tab).
 import {$, esc, ico, api, toast, notifyError, errInline, debounce, progress, aboutCost, exactCost, budgetOk} from "./state.js";
 import {frame, callout, wire as wireOut} from "./output.js";
+import * as Jobs from "./jobs.js";
+import * as MC from "./makecards.js";
 
 let ctx = null;
-const Y = {fid: null, el: null, data: null, busy: false, sel: new Set(), focus: ""};
+const Y = {fid: null, el: null, data: null, sel: new Set(), focus: "", get busy() { return Jobs.busy(KEY(Y.fid)); }};
+const KEY = fid => "synthesis:" + fid, here = fid => Y.fid === fid && Y.el && Y.el.isConnected;
 const money = aboutCost;
 const CONS = {agree: "They agree", mixed: "Mixed", contested: "Contested", single: "One paper only"};
 const STANCE = {supports: "supports", qualifies: "qualifies", opposes: "opposes", neutral: "neutral"};
 
 export async function mount(el, fid) {
-  Y.fid = fid; Y.el = el; Y.busy = false; el.innerHTML = `<div class="card ev-card">Looking at the folder…</div>`;
+  const again = Y.fid === fid && Y.data ? {focus: Y.focus, sel: new Set(Y.sel), had: new Set(Y.data.papers.filter(p => p.card).map(p => p.file))} : null;     // (the same folder drawn again, as after its cards were made: what you chose stays)
+  Y.fid = fid; Y.el = el; el.innerHTML = `<div class="card ev-card">Looking at the folder…</div>`;
   try { Y.data = await api("/api/folder/synthesis?id=" + encodeURIComponent(fid)); }
   catch (e) { el.innerHTML = `<div class="card empty"><h2>The synthesis isn’t available</h2>${esc(e.message)}</div>`; return; }
   const st = (Y.data.doc && Y.data.doc.settings) || {}, have = Y.data.papers.filter(p => p.card).map(p => p.file);
   Y.focus = st.focus || ""; Y.sel = new Set(st.files && st.files.length ? st.files.filter(f => have.includes(f)) : have);
+  if (again) { Y.focus = again.focus; Y.sel = new Set([...again.sel, ...have.filter(f => !again.had.has(f))].filter(f => have.includes(f))); }      // (and a paper that has a card now is ticked)
   el.addEventListener("click", onClick); el.addEventListener("change", onChange); el.addEventListener("input", e => { if (e.target.id === "sy-focus") Y.focus = e.target.value; }); wireOut(el);
   draw();
+  if (!Y.busy) follow(fid, {adopt: true});          // (one being made since before the page was loaded again)
 }
 
 // ---------------------------------------------------------------- the page
@@ -28,10 +34,11 @@ function draw() {
     <label class="cl-lab">What should it be about? <small>(optional: a question or a topic to organise the themes around)</small><input type="text" id="sy-focus" maxlength="600" placeholder="e.g. how disclosure rules change trust and entry" value="${esc(Y.focus)}"></label>
     <div class="dr-papers"><div class="eyebrow">Papers to use <small>${Y.sel.size} of ${withCard.length} with a card</small> <button class="linkbtn" data-sy="all">all</button> · <button class="linkbtn" data-sy="none">none</button></div>
       ${d.papers.map(p => `<label class="dr-p${p.card ? "" : " off"}"><input type="checkbox" data-pf="${esc(p.file)}"${Y.sel.has(p.file) ? " checked" : ""}${p.card ? "" : " disabled"}> <b>${esc(p.cite)}</b> ${esc((p.title || "").slice(0, 90))}${p.card ? "" : ` <span class="of-badge inferred">no card</span>`}</label>`).join("") || `<div class="pmeta">This folder has no papers yet.</div>`}
-      ${withCard.length < d.papers.length ? `<div class="pmeta">Papers without a card can’t be used: <button class="linkbtn" data-sy="evtab">make the cards in the Evidence tab</button>.</div>` : ""}</div>
+      ${withCard.length < d.papers.length ? `<div class="pmeta">${d.papers.length - withCard.length} paper${d.papers.length - withCard.length === 1 ? " has" : "s have"} no card, so ${d.papers.length - withCard.length === 1 ? "it" : "they"} can’t be used yet: ${MC.html(Y.fid, d.papers.length - withCard.length)}</div>` : ""}</div>
     <div class="row dr-go"><button class="btn primary" data-sy="go"${Y.busy || Y.sel.size < 2 ? " disabled" : ""}>${ico("synthesis", "sm")} ${doc ? "Make it again" : "Make the synthesis"}<span id="sy-est"></span></button><span class="pmeta" id="sy-st">${Y.sel.size < 2 ? "Choose at least two papers that have a card." : ""}</span></div>
     <div class="pmeta">The model sees only your cards (not the PDFs). Every theme position and every gap has to point at the notes it rests on; what points at nothing is dropped or marked “not grounded”.</div></div>${doc ? out(doc) : ""}`;
   estimate();
+  const s_ = $("#sy-st", Y.el); if (s_ && Y.busy) progress(s_, Jobs.lastStatus(KEY(Y.fid)) || {msg: "Making the synthesis…"});
 }
 const settings = () => ({files: [...Y.sel], focus: ($("#sy-focus", Y.el) || {}).value ?? Y.focus});
 let seq = 0;
@@ -91,21 +98,21 @@ function openNote(id) {
 async function run(again) {
   if (Y.busy) return; const s = settings(); if (s.files.length < 2) return toast("Choose at least two papers that have a card.");
   if (!(await budgetOk(Y.cost))) return;
-  Y.focus = s.focus; Y.busy = true; const btn = $('[data-sy="go"]', Y.el); if (btn) btn.disabled = true; const st = () => $("#sy-st", Y.el);
+  Y.focus = s.focus; const btn = $('[data-sy="go"]', Y.el); if (btn) btn.disabled = true;
+  return follow(Y.fid, {url: "/api/ai/synthesis", body: {id: Y.fid, settings: s, fresh: again}});
+}
+async function follow(fid, what) {         // a synthesis job to its end, wherever you are by then: shown if its folder's tab is open
+  const st = () => here(fid) && $("#sy-st", Y.el); let done = null, doc = null;
+  const onMsg = m => { if (m.type === "status" && st()) progress(st(), m); else if (m.type === "synthesis") doc = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error); };
   try {
-    const r = await fetch("/api/ai/synthesis", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: Y.fid, settings: s, fresh: again})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", done = null;
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "status" && st()) progress(st(), m); else if (m.type === "synthesis") Y.data.doc = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
-    Y.busy = false; draw(); if (done) toast("Synthesis made" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    const shown = () => { if (here(fid) && Y.data) draw(); };
+    const r = what.adopt ? await Jobs.adopt(KEY(fid), j => j.kind === "synthesis" && j.scope.folder === fid, onMsg, shown) : await Jobs.track(KEY(fid), what, onMsg, shown);
+    if (r === null) return;
+    if (done) toast("Synthesis made" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    if (!here(fid)) return;
+    if (doc) Y.data.doc = doc; draw();
     $("#sy-out", Y.el)?.scrollIntoView({behavior: "smooth", block: "start"});
-  } catch (e) { Y.busy = false; draw(); if (st()) st().innerHTML = errInline(e); if (!/Cancelled/.test(e.message)) notifyError(e); }
+  } catch (e) { if (here(fid)) { draw(); if (st()) st().innerHTML = errInline(e); } if (!/Cancelled/.test(e.message)) notifyError(e); }
 }
 
 window.SynthUI = {init(c) { ctx = c; }, mount};

@@ -1,7 +1,9 @@
 // A spoken briefing: the AI writes a two-minute script (from the paper card, or from a folder's synthesis) and your browser reads it aloud with the voices on this computer
 // (Web Speech API: free, offline voices stay offline). A small player floats at the bottom: play / pause / stop, speed, voice, the script with the sentence being read lit, and a download of the text.
-// Server: POST /api/ai/audio {file | folder} (stream: status | text | done | error).
+// Server: POST /api/ai/audio {file | folder} (a job, jobs.js: status | text | done | error).
 import {$, esc, ico, toast, notifyError, errBox, exactCost} from "./state.js";
+import * as Jobs from "./jobs.js";
+const LEFT = new Error("left");
 
 let box = null, run = 0;
 const P = {tok: 0, sents: [], i: -1, playing: false, paused: false, rate: 1, voice: "", title: "", script: ""};
@@ -27,18 +29,11 @@ export function close() { run++; P.tok++; if (tts()) tts().cancel(); P.playing =
 async function write(body, my) {
   let meta = "", done = null;
   try {
-    const r = await fetch("/api/ai/audio", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; if (my !== run) { rd.cancel(); return; }
-      buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "text") { P.script += m.delta; $("#lsn-body", box).textContent = P.script; } else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
-  } catch (e) { if (my === run && box) $("#lsn-body", box).innerHTML = errBox(e); return; }
+    await Jobs.run("/api/ai/audio", body, m => {
+      if (my !== run) throw LEFT;                 // (the player was closed: the script is still written, and saved, so opening it again is free)
+      if (m.type === "text") { P.script += m.delta; $("#lsn-body", box).textContent = P.script; } else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
+    });
+  } catch (e) { if (e !== LEFT && my === run && box) $("#lsn-body", box).innerHTML = errBox(e); return; }
   if (my !== run || !box) return;
   P.script = P.script.trim(); P.sents = sentences(P.script);
   $("#lsn-body", box).innerHTML = P.script.split(/\n{2,}/).map(par => `<p>${sentences(par).map(s => `<span class="lsn-s" data-i="${P.sents.indexOf(s)}">${esc(s)} </span>`).join("")}</p>`).join("");

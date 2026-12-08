@@ -1,4 +1,5 @@
-// The AI activity tray: what the AI is doing right now and what it just did, from any page. The server pushes every change of an AI job (a card, an answer, a matrix
+// The AI activity tray, like a browser's downloads: what the AI is doing right now and what it just did, from any page. Jobs run side by side on the server and
+// do not stop when you leave the page that started them (jobs.js); a job the app had not finished when it quit is started again at the next start ("Resumed"). The server pushes every change of an AI job (a card, an answer, a matrix
 // fill, an ideas run, the library indexer…) over the event stream; the button in the top bar shows how many are running and what they have cost, and its panel lists
 // them with progress, cost and a Cancel button (the work stops at the next piece of the answer; what was already generated is still billed). Finished jobs stay in the
 // list for a while with a link to where the result is. The panel also holds the background-indexing switch ("Index now", on/off): reading the library into the
@@ -37,14 +38,14 @@ function stateText(j) {
 }
 function row(j) {
   const t = TOOL[j.kind] || "library", live = !j.ended, pct = j.total ? Math.min(100, 100 * j.done / j.total) : null;
-  const open = j.ended && j.status !== "cancelled" && j.kind !== "index" && (j.scope.file || j.scope.folder || j.scope.library);
+  const open = j.status !== "cancelled" && j.kind !== "index" && (j.scope.file || j.scope.folder || j.scope.library);
   return `<div class="at-job ${live ? "live" : j.status}" data-tool="${t}" data-id="${j.id}">
     <span class="at-ic">${ico(ICON[j.kind] || "sparkle")}</span>
-    <div class="at-main"><div class="at-l">${esc(j.label)}</div>
+    <div class="at-main"><div class="at-l">${esc(j.label)}${j.resumed ? ` <span class="of-badge" title="This job had not finished when Journal Watcher quit, so it was started again; what it had already been given was not paid for again">resumed</span>` : ""}</div>
       ${live ? `<div class="at-bar${pct == null ? " ind" : ""}"><i style="${pct != null ? `width:${pct}%` : ""}"></i></div>` : ""}
       <div class="at-s">${stateText(j)}</div></div>
     <div class="at-r"><span class="at-c">${j.cost ? money(j.cost) : ""}</span><span class="at-el" data-id="${j.id}">${live ? dur(j) : ago(j.ended)}</span>
-      ${live ? `<button class="btn small" data-at="cancel" data-id="${j.id}"${j.cancelling ? " disabled" : ""}>${j.cancelling ? "…" : "Cancel"}</button>` : open ? `<button class="btn small" data-at="open" data-id="${j.id}">Open</button>` : ""}</div></div>`;
+      ${open ? `<button class="btn small" data-at="open" data-id="${j.id}" title="Go to where its result is">Open</button>` : ""}${live ? `<button class="btn small" data-at="cancel" data-id="${j.id}"${j.cancelling ? " disabled" : ""}>${j.cancelling ? "…" : "Cancel"}</button>` : ""}</div></div>`;
 }
 function draw() {
   const all = [...jobs.values()].sort((a, b) => (a.ended ? 1 : 0) - (b.ended ? 1 : 0) || (b.ended || b.started) - (a.ended || a.started)), run = all.filter(j => !j.ended), done = all.filter(j => j.ended).slice(0, 12);

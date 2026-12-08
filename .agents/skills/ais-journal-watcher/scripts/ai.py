@@ -746,6 +746,14 @@ def _cache_key(name, f, messages, system, schema, max_tokens, web):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _written_since(hit, t):
+    """Whether a saved answer was written at or after time t (seconds since 1970; the answer's time is to the second)."""
+    try:
+        return datetime.fromisoformat(hit["ts"]).timestamp() >= int(t)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def cache_clear():
     n = 0
     if os.path.isdir(CACHE):
@@ -771,8 +779,11 @@ def stream(feature, messages, system=None, schema=None, max_tokens=4000, web_sea
     name, p, f = _route(feature, override, web_search)
     sent = _sent(messages, system)
     key = _cache_key(name, f, messages, system, schema, max_tokens, web_search) if cache else None
-    if key and not fresh:
+    since = getattr(act.current(), "fresh_since", None) if fresh else None      # a job started again after the app quit: what it was given new before is kept
+    if key and (not fresh or since):
         hit = dl.load_json(os.path.join(CACHE, key + ".json"), None) if os.path.exists(os.path.join(CACHE, key + ".json")) else None
+        if hit and fresh and not _written_since(hit, since):
+            hit = None
         if hit and "stop" not in hit and type((hit.get("usage") or {}).get("out")) is int and hit["usage"]["out"] >= max_tokens:
             hit = None                                     # saved before cut-off answers were kept out (no stop reason on it) and as long as the limit it was asked with: taken as cut off, so it is asked again
         if hit:

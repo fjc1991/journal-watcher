@@ -129,6 +129,86 @@ HUB = Hub()
 activity.set_emitter(HUB.emit)        # the activity tray follows AI jobs through the same event stream as everything else
 
 
+# ---------------------------------------------------------------- AI jobs: on threads of their own, followed by the pages, started again after a quit
+
+def run_job(jb, messages):
+    """The work of an AI job (a generator of messages), on its own thread: every message is kept in the job's log and sent to the pages (activity.Job.record).
+    Cancel in the tray stops it between two messages; an error nobody caught ends it with a message the page shows."""
+    activity.bind(jb)
+    try:
+        for m in messages:
+            jb.observe(m)
+            jb.record(m)
+            if jb.cancelled and not jb.completed:      # Cancel in the tray: stop paying for the answer, tell the page
+                messages.close()
+                jb.record({"type": "error", "error": "Cancelled."})
+                break
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        diaglog.error("ai.job", e, job=jb.kind)
+        m = {"type": "error", "error": "Something went wrong inside the app (%s: %s). Try again; if it happens again, the details are in the app's log." % (e.__class__.__name__, str(e)[:160])}
+        jb.observe(m)
+        jb.record(m)
+    finally:
+        jb.finish()
+
+
+def saving_turn(messages, base, load, save, model_with_provider=False):
+    """A chat answer (a paper's Ask, a folder's or the library's Ask) that is written into the saved conversation when it is finished, whether or not the page
+    that asked is still open. The turn is the page's own shape; it carries the job's id, so the page's own save of the same turn replaces it instead of adding
+    a second (base: {q, ...}; base["replace"]: the job id, or else the place, of the turn a "Regenerate" answers again)."""
+    rep_ = base.pop("replace", None)
+    at = base.pop("at", None)
+    t = dict(base, text="", passages=[])
+    for m in messages:
+        ty = m.get("type")
+        if ty == "text":
+            t["text"] += m.get("delta") or ""
+        elif ty == "passages":
+            t["passages"] = m.get("passages") or []
+        elif ty == "scope":
+            t["scope"] = m
+        elif ty == "done" and t["text"].strip():
+            j = activity.current()
+            mod = ((m.get("provider") + " · ") if model_with_provider and m.get("provider") else "") + (m.get("model") or "")
+            t.update(done=True, model=mod, cost=m.get("cost"), cached=m.get("cached"), invalid=m.get("invalid"), job=j.id if j else None)
+            if m.get("cut_off"):
+                t["cut_off"] = True
+            try:
+                turns = load()["turns"]
+                i = next((k for k, x in enumerate(turns) if isinstance(x, dict) and x.get("job") and x.get("job") in (t["job"], rep_)), None)
+                if i is None and isinstance(at, int) and 0 <= at < len(turns) and turns[at].get("q") == t["q"]:
+                    i = at
+                if i is None:
+                    turns.append(t)
+                else:
+                    turns[i] = {k: v for k, v in {**turns[i], **t}.items() if k not in ("alt", "follow")} if rep_ else {**turns[i], **t}
+                save(turns)
+            except Exception as e:  # noqa: BLE001
+                diaglog.error("chat.save", e)
+        yield m
+
+
+def resume_jobs(port, delay=4):
+    """The AI jobs that had not ended when the app last stopped, asked for again (on this computer), a few seconds after start-up. A job's answers paid for in
+    its first run are taken from the saved answers (activity: fresh_since), so starting it again pays only for what it had not done."""
+    todo = activity.resumable()
+    if not todo:
+        return
+
+    def go():
+        time.sleep(delay)
+        for r in todo:
+            try:
+                req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, r["path"]), data=json.dumps(r["body"]).encode(), method="POST",
+                                             headers={"Content-Type": "application/json", "X-JW-Detach": "1", "X-JW-Resume": str(r.get("started") or time.time())})
+                urllib.request.urlopen(req, timeout=30).read()
+                diaglog.event("ai.job.resumed", job=r.get("kind"), label=str(r.get("label") or "")[:160])
+            except Exception as e:  # noqa: BLE001
+                diaglog.error("ai.job.resume", e, job=r.get("kind"), path=r.get("path"))
+    threading.Thread(target=go, daemon=True, name="ai-resume").start()
+
+
 # ---------------------------------------------------------------- jobs
 
 class Jobs:
@@ -592,6 +672,7 @@ class Handler(BaseHTTPRequestHandler):
         b = json.loads(self.rfile.read(n) or b"{}") if n else {}
         if not isinstance(b, dict):
             raise ValueError("the request is not a JSON object")
+        self._json_body = b              # (an AI job asked for with it can be asked for again: stream_ndjson)
         return b
 
     LOCAL = ("localhost", "127.0.0.1", "::1")
@@ -624,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
     LOG_QUERY = {"file", "id", "fid", "folder", "run", "rid", "token", "tab", "kind", "page", "from", "to", "template", "type", "journal", "year", "month", "sort", "pending", "full"}
     # (query parameters that name a paper, folder, run or view: logged as they are; any other (a search, a question, a filter you typed) only by its length, as it may be
     #  text from your notes)
-    QUIET = ("/api/events", "/api/activity", "/api/sync/status", "/api/update", "/favicon.ico")      # asked by the page by itself, every few seconds or minutes: not logged
+    QUIET = ("/api/events", "/api/activity", "/api/activity/job", "/api/sync/status", "/api/update", "/favicon.ico")      # asked by the page by itself, every few seconds or minutes: not logged
 
     def _log_request(self, t0):
         """One line per thing you did in the page (Logs/<computer>/…): method, path, status, time taken and the paper or folder it was about. Never a request's body
@@ -884,34 +965,62 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_bytes(exports.annotated_pdf(pdf, ns.load(pdf), ns.load_tags()["tags"]), "application/pdf", name + "-annotated.pdf")
         self.send_json({"error": "unknown export"}, 400)
 
+    NOT_RESUMED = ("explain", "refs")     # (an explanation belongs to a selection on a page; a reference list to a file that was sent once): not started again
+
     def stream_ndjson(self, messages, job=None):
         """Send dicts from a generator as they are produced, one JSON object per line (the reader reads them live).
-        job = (kind, label, scope): shown in the activity tray with its progress and cost, and cancellable there."""
-        jb = activity.start(job[0], job[1], scope=job[2]) if job else None
+        job = (kind, label, scope): an AI job. Its work runs on a thread of its own (run_job), shown in the activity tray with its progress and cost and
+        cancellable there; leaving the page does not stop it. With the header X-JW-Detach the answer is only {"job": id} and the page follows the job's
+        messages on the event stream (jobs.js: one connection for every job, where a stream per job would use up the browser's six); without it this
+        request sends them as they come, as before. X-JW-Resume: <time>: the job is one the app started again after it quit (resume_jobs)."""
+        if not job:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for m in messages:
+                    self.wfile.write((json.dumps(m, ensure_ascii=False) + "\n").encode())
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                messages.close()          # the reader navigated away: nothing of this is kept
+            self.close_connection = True
+            return None
+        try:
+            resumed = float(self.headers.get("X-JW-Resume") or 0) or None
+        except ValueError:
+            resumed = None
+        body = getattr(self, "_json_body", None) if job[0] not in self.NOT_RESUMED else None
+        jb = activity.start(job[0], job[1], scope=job[2], req={"path": urllib.parse.urlsplit(self.path).path, "body": body}, resumed=resumed)
+        activity.bind(None)              # (this request's thread serves the connection's next request: the job is not its own)
+        threading.Thread(target=run_job, args=(jb, messages), daemon=True, name="ai-job-" + jb.id).start()
+        if self.headers.get("X-JW-Detach"):
+            return self.send_json({"job": jb.id})
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
+        seq = -1
         try:
-            for m in messages:
-                if jb:
-                    jb.observe(m)
-                self.wfile.write((json.dumps(m, ensure_ascii=False) + "\n").encode())
+            while True:
+                with jb.cond:
+                    while len(jb.log) <= seq + 1:
+                        jb.cond.wait(15)
+                    new = jb.log[seq + 1:]
+                seq += len(new)
+                ended = any(m.get("type") == "_end" for m in new)
+                for m in new:
+                    if m.get("type") != "_end":
+                        self.wfile.write((json.dumps(m, ensure_ascii=False) + "\n").encode())
                 self.wfile.flush()
-                if jb and jb.cancelled and not jb.completed:     # Cancel in the tray: stop paying for the answer, tell the page
-                    messages.close()
-                    self.wfile.write((json.dumps({"type": "error", "error": "Cancelled."}) + "\n").encode())
-                    self.wfile.flush()
+                if ended:
                     break
         except (BrokenPipeError, ConnectionResetError):
-            messages.close()          # the reader navigated away: stop paying for the answer
-            if jb:
-                jb.cancel_ev.set()
-        finally:
-            if jb:
-                jb.finish()
+            pass                          # the reader navigated away: the job goes on (the tray shows it; the page picks it up again when it is opened)
         self.close_connection = True
+        return None
 
     def job_of(self, kind, label, **scope):
         return (kind, label, scope)
@@ -1121,7 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "AI features aren't installed"}, 501)
             card = papercard.load(pdf)
             return self.send_json({"card": card} if card else {"card": None, "estimate": papercard.estimate(pdf)})
-        if path in ("/api/folder/evidence", "/api/folder/ideas"):
+        if path in ("/api/folder/evidence", "/api/folder/ideas", "/api/folder/cards/missing"):     # (missing: the papers of a folder without a card, and what making them costs)
             if not ideas:
                 return self.send_json({"error": "AI features aren't installed"}, 501)
             f, rows = self.folder_rows(one("id"))
@@ -1136,6 +1245,8 @@ class Handler(BaseHTTPRequestHandler):
             for r in miss[:60]:
                 pdf = ns.pdf_path(r["file"]); e = papercard.estimate(pdf, quick=True) if pdf else None
                 cost = None if cost is None or not e or e["cost"] is None else cost + e["cost"]
+            if path == "/api/folder/cards/missing":
+                return self.send_json({"cards": cards, "estimate": {"cards": cost}})
             try:
                 ev = evidence.build(rows)
             except ai.Blocked as e:                            # (grouping by meaning needs a paid embedding call and the month's budget is used up: the tab says so)
@@ -1256,6 +1367,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/backup":       # ?pdfs=1: a zip of your own data (notes, cards, folders, tags, settings…), optionally with the PDFs
             name = "journal-watcher-backup-%s.zip" % datetime.now().strftime("%Y%m%d-%H%M")
             return self.send_temp_file(aifiles.backup(one("pdfs", "") == "1"), "application/zip", name)
+        if path == "/api/activity/job":     # ?id=&after=N: a job's messages after the Nth (-1: all), how it stands, and the request it was asked for with
+            j = activity.get(one("id", ""))
+            if not j:
+                return self.send_json({"error": "This AI job is no longer known (the app was started again since)."}, 404)
+            try:
+                after = int(one("after", "-1"))
+            except ValueError:
+                after = -1
+            return self.send_json({"job": j.to_dict(), "msgs": [{"seq": k, "m": m} for k, m in j.since(after)], "req": (j.req or {}).get("body")})
         if path == "/api/activity":     # what the AI is doing now and just did, plus the background indexer's state; ?pending=1 also counts unindexed papers
             out = {"jobs": activity.snapshot(), "indexing": indexer.status() if indexer else {"enabled": False, "local": False, "running": False}}
             if one("pending", "") and indexer:
@@ -1298,6 +1418,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- POST
     def do_POST(self):
+        self._json_body = None           # (this connection's last request may have had one: a job is kept with its own request's body only)
         if not self.local_only():
             return self.send_json({"error": "forbidden"}, 403)
         return self.guarded(self.post)
@@ -1868,6 +1989,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "path": dest, "bytes": os.path.getsize(dest)})
         if path == "/api/activity/cancel":       # {id}
             return self.send_json({"ok": activity.cancel(str(b.get("id") or ""))})
+        if path == "/api/activity/claim":        # {id}: a page has shown the end of this job (no other page need pick it up)
+            return self.send_json({"ok": activity.claim(str(b.get("id") or ""))})
         if path == "/api/activity/indexing":     # {enabled?: bool, now?: true}: the background indexing switch / "Index now"
             if not indexer:
                 return self.send_json({"error": "AI features aren't installed"}, 501)
@@ -1925,8 +2048,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "bad chapter range"}, 400)
                     if pg[0] < 1 or pg[1] < pg[0]:
                         return self.send_json({"error": "bad chapter range"}, 400)
-                return self.stream_ndjson(ask.stream(pdf, q[:6000], "full" if b.get("mode") == "full" else "rag", hist, ov, bool(b.get("fresh")), pg),
-                                       job=self.job_of("ask", "Ask · " + q[:60], file=b["file"], tab="ask"))
+                gen = ask.stream(pdf, q[:6000], "full" if b.get("mode") == "full" else "rag", hist, ov, bool(b.get("fresh")), pg)
+                sv = b.get("save") if isinstance(b.get("save"), dict) else None      # {q (as the page shows it), pages, replace?, at?}: written into the saved conversation when it is finished
+                if sv:
+                    gen = saving_turn(gen, {"q": str(sv.get("q") or q)[:6000], "pages": sv.get("pages") if isinstance(sv.get("pages"), dict) else None, "replace": sv.get("replace"), "at": sv.get("at")},
+                                      lambda: ns.load_chat(pdf), lambda turns: ns.save_chat(pdf, turns), model_with_provider=True)
+                return self.stream_ndjson(gen, job=self.job_of("ask", "Ask · " + str((sv or {}).get("q") or q)[:60], file=b["file"], tab="ask"))
             if path == "/api/ai/card":      # {file, fresh?}: write (or return) the paper's card; streams status / progress / card / done
                 pdf = ns.pdf_path(b.get("file"))
                 if not pdf:
@@ -1953,8 +2080,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "a scope and a question are required"}, 400)
                 ov = b.get("override") if isinstance(b.get("override"), dict) else None
                 hist = [{"q": str(h.get("q", ""))[:3000], "a": str(h.get("a", ""))[:6000]} for h in (b.get("history") or [])[-4:] if isinstance(h, dict)]
-                return self.stream_ndjson(multiask.stream(rows, q[:6000], "cards" if b.get("mode") == "cards" else "passages", hist, ov, bool(b.get("fresh"))),
-                                       job=self.job_of("askmany", "Ask %s · %s" % ("a folder" if sc.get("folder") else "the library", q[:50]), folder=sc.get("folder") or "", ftab="ask", library=not sc.get("folder")))
+                gen = multiask.stream(rows, q[:6000], "cards" if b.get("mode") == "cards" else "passages", hist, ov, bool(b.get("fresh")))
+                sv = b.get("save") if isinstance(b.get("save"), dict) else None      # {chat, replace?, at?}: written into the folder's (or the library's) saved conversation when it is finished
+                if sv:
+                    md_, chat_ = ("cards" if b.get("mode") == "cards" else "passages"), str(sv.get("chat") or "")     # (chat: the folder whose conversation it is; "": the library's)
+                    gen = saving_turn(gen, {"q": q[:6000], "mode": md_, "label": md_ + " ·", "replace": sv.get("replace"), "at": sv.get("at")},
+                                      lambda: multiask.load_chat(chat_ or None), lambda turns: multiask.save_chat(chat_ or None, turns))
+                return self.stream_ndjson(gen, job=self.job_of("askmany", "Ask %s · %s" % ("a folder" if sc.get("folder") else "the library", q[:50]), folder=sc.get("folder") or "", ftab="ask", library=not sc.get("folder")))
             if path in ("/api/ai/matrix/fill", "/api/ai/matrix/estimate"):   # {id, columns?: [custom column ids], fresh?}
                 f, rows = self.folder_rows(str(b.get("id") or ""))
                 if not f:
@@ -2510,6 +2642,8 @@ def start(port=8765, quiet=False):
     for canon, olds in pl.migrate_weekly():
         print("Merged %d weekly runs into %s" % (len(olds), canon))
     srv = Server(("127.0.0.1", port), Handler)
+    activity.STORE = os.path.join(paths.LOCAL, "ai_jobs.json")     # AI jobs that have not ended, started again at the next start (this computer's own)
+    resume_jobs(port)
     syncinfo.start()           # tell the other computers that use this data folder that this one has it open (devices/<id>.json, refreshed every 30 s)
     try:
         syncinfo.tidy_caches() # copies Dropbox made of search-index or saved-answer files when two computers wrote the same one at once: they are regenerable, so they are simply removed

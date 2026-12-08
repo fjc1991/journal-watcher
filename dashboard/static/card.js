@@ -1,14 +1,17 @@
 // "Card" tab: a structured, cited summary of the open paper — question, topics, theory, constructs, hypotheses, method, findings, contribution,
 // limitations, future research. Every statement shows the pages it rests on (click to jump there). Click any text to edit it; your edits are saved
 // next to the paper (<name>.card.json) and marked. The same cards feed the folder's Evidence view and the Research Ideas Lab.
-// The server streams newline-delimited JSON from POST /api/ai/card: {type:"status"|"progress"|"card"|"done"|"error"}.
+// POST /api/ai/card starts a job (jobs.js) whose messages are {type:"status"|"progress"|"card"|"done"|"error"}. It goes on if you open another paper; coming
+// back to this one shows it still working (or the card it wrote), and a card can be started for each paper in turn without waiting.
 import {errBox, notifyError, S, $, esc, ico, toast, on, debounce, api, progress, aboutCost, exactCost} from "./state.js";
 import * as N from "./notes.js";
 import * as C from "./canvas.js";
 import {jumpCite} from "./cite.js";
 import {frame, kv, callout, pageChips, chipList, wire} from "./output.js";
+import * as Jobs from "./jobs.js";
 
-let panel, body, card = null, est = null, busy = false, loadedFor = null;
+let panel, body, card = null, est = null, loadedFor = null;
+const runs = new Map();          // file -> {id, st}: the cards being written (for any paper, the open one or not)
 const VERDICT = {"supported": "ok", "partly supported": "mid", "not supported": "bad", "not tested": "na", "unclear": "na"};
 const KINDS = ["empirical (quantitative)", "empirical (qualitative)", "mixed methods", "design science", "conceptual / theory", "literature review", "other"];
 const ROLES = ["uses", "extends", "tests", "challenges", "develops"];
@@ -35,7 +38,8 @@ async function load() {
     if (S.file !== f) return;
     card = r.card; est = r.estimate || null;
   } catch (e) { if (e.status === 501) { body.innerHTML = `<div class="rd-empty">AI features aren’t set up, so paper cards can’t be made.</div>`; return; } notifyError(e); }
-  draw();
+  if (!runs.has(f)) { const [j] = await Jobs.find(j => j.kind === "card" && j.scope.file === f); if (j && !runs.has(f) && S.file === f) watch(j.id, f, false); }      // (one started before the page was loaded again)
+  if (S.file === f) draw();
 }
 
 function bar() { $("#cd-bar", panel).classList.add("hide"); }      // (Copy, → Notes and ⟳ are in the output's header)
@@ -43,6 +47,8 @@ function bar() { $("#cd-bar", panel).classList.add("hide"); }      // (Copy, →
 function draw() {
   bar();
   const n = $("#rd-n-card", document); if (n) n.textContent = card ? " ✓" : "";
+  const run = runs.get(S.file);
+  if (run) { body.innerHTML = `<div class="rd-empty"><span class="ask-status" id="cd-st">${esc(run.st)}</span></div>`; return; }
   if (!card) {
     body.innerHTML = `<div class="rd-empty cd-start" data-tool="card"><span class="cd-bigico">${ico("card")}</span><b>Make a card for this paper</b><br>A short, structured summary: the question, theory, constructs, hypotheses (and whether they held), method, findings, contribution, limitations and future research.
       Every line cites the pages it comes from, and you can edit anything.<br><br><button class="btn primary" data-k="make">Make the card</button>
@@ -135,28 +141,34 @@ const $$all = s => [...panel.querySelectorAll(s)];
 
 // ---------------------------------------------------------------- making the card
 async function make(fresh) {
-  if (busy) return; busy = true;
+  const file = S.file; if (!file || runs.has(file)) return;
+  runs.set(file, {id: null, st: "Reading the paper…"});
   body.innerHTML = `<div class="rd-empty"><span class="ask-status" id="cd-st">Reading the paper…</span></div>`;
+  let id;
+  try { id = await Jobs.start("/api/ai/card", {file, fresh}); }
+  catch (e) { runs.delete(file); if (S.file !== file) return notifyError(e); if (card) { notifyError(e); return draw(); } body.innerHTML = `<div class="rd-empty">${errBox(e, {retry: 'data-k="make"'})}</div>`; return; }
+  watch(id, file, true);
+}
+async function watch(id, file, mine) {      // follow a card job to its end, wherever you are by then: the card is shown if its paper is open
+  const run = {id, st: "Reading the paper…"}; runs.set(file, run);
+  const here = () => S.file === file && panel && body.isConnected;
+  if (here()) draw();
   let got = null, done = null;
   try {
-    const r = await fetch("/api/ai/card", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({file: S.file, fresh})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line), st = $("#cd-st", panel);
-        if (m.type === "status" && st) progress(st, m);
-        else if (m.type === "progress" && st) st.textContent = `Writing the card… ${(m.chars / 1000).toFixed(1)}k characters`;
-        else if (m.type === "card") got = m.card; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
-    card = got || card; loadedFor = S.file;
-    if (done && !done.existing) toast("Card written" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    await Jobs.follow(id, m => {
+      if (m.type === "status") run.st = m.msg || run.st; else if (m.type === "progress") run.st = `Writing the card… ${(m.chars / 1000).toFixed(1)}k characters`;
+      else if (m.type === "card") got = m.card; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
+      const st = here() && $("#cd-st", panel); if (st) { if (m.type === "status") progress(st, m); else st.textContent = run.st; }
+    });
   } catch (e) {
-    busy = false;
+    runs.delete(file);
+    if (!here()) return mine ? notifyError(new Error("The card for that paper was not written: " + e.message)) : undefined;
     if (card) { notifyError(e); return draw(); }            // a failed rewrite leaves the card you had
     body.innerHTML = `<div class="rd-empty">${errBox(e, {retry: 'data-k="make"'})}</div>`; return;
   }
-  busy = false; if (S.meta) S.meta.card = true; draw();
+  runs.delete(file);
+  if (!here()) return;                                        // (written while you read another paper: the AI tray says so, and the card is there when you come back)
+  card = got || card; loadedFor = file;
+  if (done && !done.existing) toast("Card written" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+  if (S.meta) S.meta.card = true; draw();
 }

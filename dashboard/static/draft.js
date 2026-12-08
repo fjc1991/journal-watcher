@@ -3,17 +3,22 @@
 // citations you can click (they open the paper at the page the note came from), the reference list comes from your library's own data (the model never writes a
 // reference), and a check lists citations that did not exist, sentences with no source and papers that were never cited. Edit the text, switch between
 // author-year and numbered citations, copy it, or export it as Word or Markdown. Saved as Papers/_folders/<id>.draft.json.
-// Server: GET /api/folder/draft, POST /api/ai/draft[/estimate] (stream: status | progress | draft | done | error), POST /api/folder/draft (edits, citation style).
+// Server: GET /api/folder/draft, POST /api/ai/draft[/estimate] (a job, jobs.js: status | progress | draft | done | error; it goes on if you leave the tab), POST /api/folder/draft (edits, citation style).
 import {$, $$, esc, ico, api, toast, notifyError, errBox, errInline, md, debounce, progress, aboutCost, exactCost} from "./state.js";
 import {frame, mdParts, callout, wire as wireOut} from "./output.js";
+import * as Jobs from "./jobs.js";
+import * as MC from "./makecards.js";
 
 let ctx = null;
-const D = {fid: null, el: null, data: null, edit: false, busy: false, sel: new Set(), form: {topic: "", themes: "", words: 600, style: "author-year", pages: false}};
+const KEY = fid => "draft:" + fid, here = fid => D.fid === fid && D.el && D.el.isConnected;
+const D = {fid: null, el: null, data: null, edit: false, get busy() { return Jobs.busy(KEY(D.fid)); }, sel: new Set(), form: {topic: "", themes: "", words: 600, style: "author-year", pages: false}};
 const money = aboutCost;
 const ID = "P\\d+(?:-\\d+)?";
 const RE = new RegExp("\\[\\s*(" + ID + "(?:\\s*[,;]\\s*" + ID + ")*)\\s*\\]|\\{\\s*(" + ID + ")\\s*\\}", "g");
 
 export async function mount(el, fid) {
+  if (D.fid === fid && D.data && D.el && $("#dr-topic", D.el)) form();
+  const again = D.fid === fid && D.data ? {form: {...D.form}, sel: new Set(D.sel), had: new Set(D.data.papers.filter(p => p.card).map(p => p.file))} : null;     // (the same folder drawn again, as after its cards were made: what you chose stays)
   D.fid = fid; D.el = el; D.edit = false; el.innerHTML = `<div class="card ev-card">Looking at the folder…</div>`;
   try { D.data = await api("/api/folder/draft?id=" + encodeURIComponent(fid)); }
   catch (e) { el.innerHTML = `<div class="card empty"><h2>The drafter isn’t available</h2>${esc(e.message)}</div>`; return; }
@@ -21,8 +26,10 @@ export async function mount(el, fid) {
   D.form = {topic: st.topic || "", themes: st.themes || "", words: st.words || 600, style: (D.data.doc && D.data.doc.style) || "author-year", pages: !!(D.data.doc && D.data.doc.pages)};
   const have = D.data.papers.filter(p => p.card).map(p => p.file);
   D.sel = new Set(st.files && st.files.length ? st.files.filter(f => have.includes(f)) : have);
+  if (again) { D.form = again.form; D.sel = new Set([...again.sel, ...have.filter(f => !again.had.has(f))].filter(f => have.includes(f))); }      // (and a paper that has a card now is ticked)
   if (!el._dr) { el._dr = true; el.addEventListener("click", onClick); el.addEventListener("change", onChange); el.addEventListener("input", onInput); wireOut(el); }
   draw();
+  if (!D.busy) follow(fid, {adopt: true});          // (one being written since before the page was loaded again)
 }
 
 // ---------------------------------------------------------------- the draft, with clickable citations
@@ -66,11 +73,12 @@ function draw() {
           <label>Citations<select id="dr-style"><option value="author-year"${F.style === "author-year" ? " selected" : ""}>Author, year</option><option value="numbered"${F.style === "numbered" ? " selected" : ""}>Numbered [1]</option></select></label></div></div></div>
     <div class="dr-papers"><div class="eyebrow">Papers to use <small>${D.sel.size} of ${withCard.length} with a card</small> <button class="linkbtn" data-dr="all">all</button> · <button class="linkbtn" data-dr="none">none</button></div>
       ${d.papers.map(p => `<label class="dr-p${p.card ? "" : " off"}"><input type="checkbox" data-pf="${esc(p.file)}"${D.sel.has(p.file) ? " checked" : ""}${p.card ? "" : " disabled"}> <b>${esc(p.cite)}</b> ${esc((p.title || "").slice(0, 90))}${p.card ? "" : ` <span class="of-badge inferred">no card</span>`}</label>`).join("") || `<div class="pmeta">This folder has no papers yet.</div>`}
-      ${withCard.length < d.papers.length ? `<div class="pmeta">Papers without a card can’t be used: <button class="linkbtn" data-dr="evtab">make the cards in the Evidence tab</button>.</div>` : ""}</div>
+      ${withCard.length < d.papers.length ? `<div class="pmeta">${d.papers.length - withCard.length} paper${d.papers.length - withCard.length === 1 ? " has" : "s have"} no card, so ${d.papers.length - withCard.length === 1 ? "it" : "they"} can’t be used yet: ${MC.html(D.fid, d.papers.length - withCard.length)}</div>` : ""}</div>
     <div class="row dr-go"><button class="btn primary" data-dr="go"${D.busy || D.sel.size < 2 ? " disabled" : ""}>${ico("notes", "sm")} ${doc ? "Write it again" : "Write the section"}<span id="dr-est"></span></button><span class="pmeta" id="dr-st">${D.sel.size < 2 ? "Choose at least two papers that have a card." : ""}</span></div>
     <div class="pmeta">The model sees only your cards (not the PDFs). Every claim has to end with the notes it rests on; those become citations you can click, and nothing it writes is trusted until the check below says so.</div></div>`;
   el.innerHTML = setup + (doc ? out(doc) : "");
   estimate();
+  const s_ = $("#dr-st", el); if (s_ && D.busy) progress(s_, Jobs.lastStatus(KEY(D.fid)) || {msg: "Writing the section…"});
 }
 function out(doc) {
   const R = doc.render, used = (R.cited || []).length, total = Object.keys(doc.papers).length;
@@ -123,22 +131,23 @@ function openCite(id) {
 async function write(again) {
   if (D.busy) return; const s = settings(); if (s.files.length < 2) return toast("Choose at least two papers that have a card.");
   if (again && D.data.doc && D.data.doc.edited && !confirm("You edited this draft. Writing it again replaces your edits.\n\nContinue?")) return;
-  D.busy = true; draw(); const st = () => $("#dr-st", D.el);
+  return follow(D.fid, {url: "/api/ai/draft", body: {id: D.fid, settings: s, fresh: again}});
+}
+async function follow(fid, what) {         // a related-work job to its end, wherever you are by then: shown if its folder's tab is open
+  const st = () => here(fid) && $("#dr-st", D.el); let done = null, doc = null;
+  const onMsg = m => {
+    if (m.type === "status" && st()) progress(st(), m); else if (m.type === "progress" && st()) progress(st(), `Writing… ${(m.chars / 1000).toFixed(1)}k characters`);
+    else if (m.type === "draft") doc = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
+  };
+  const shown = () => { if (here(fid) && D.data) draw(); };
+  const p = what.adopt ? Jobs.adopt(KEY(fid), j => j.kind === "draft" && j.scope.folder === fid, onMsg, shown) : Jobs.track(KEY(fid), what, onMsg, shown);
   try {
-    const r = await fetch("/api/ai/draft", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: D.fid, settings: s, fresh: again})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", done = null;
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "status" && st()) progress(st(), m); else if (m.type === "progress" && st()) progress(st(), `Writing… ${(m.chars / 1000).toFixed(1)}k characters`);
-        else if (m.type === "draft") { D.data.doc = m.doc; D.form.style = m.doc.style; D.form.pages = m.doc.pages; } else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
+    if (await p === null) return;
     if (done) toast((done.cut_off ? "Draft written, but it was cut off at the model’s length limit (see “Check before you use it”)" : "Draft written") + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
-  } catch (e) { D.busy = false; draw(); if ($("#dr-st", D.el)) $("#dr-st", D.el).innerHTML = errInline(e); if (!/Cancelled/.test(e.message)) notifyError(e); return; }
-  D.busy = false; draw();
+  } catch (e) { if (here(fid)) { draw(); if (st()) st().innerHTML = errInline(e); } if (!/Cancelled/.test(e.message)) notifyError(e); return; }
+  if (!here(fid)) return;
+  if (doc) { D.data.doc = doc; D.form.style = doc.style; D.form.pages = doc.pages; }
+  draw();
 }
 
 window.DraftUI = {init(c) { ctx = c; }, mount};

@@ -3,6 +3,7 @@
 // index.html calls window.LibraryUI.init({...}) once and delegates the Library's rows and home page here.
 import {notifyError, $, $$, esc, api, fileUrl, debounce, toast, COLORS, colorOf, ico, pageHead, md, progress, BOOK_HOW, BOOK_STALE, bookEmpty, aboutCost, aboutRange, exactCost, budgetOk} from "./state.js";
 import {editDetails, readMany} from "./details.js";
+import * as Jobs from "./jobs.js";
 
 let ctx = null;
 const F = {q: "", status: "", star: false, folder: "", journal: "", year: "", tag: "", kind: "", notes: false, sort: "", list: false, tab: "papers"};
@@ -287,12 +288,7 @@ function tabs(el, opts) {
 }
 const money = c => aboutCost(c, "unknown (its price is not in Settings → AI)");
 const sumHtml = s => `<div class="of-md">${md(s.text)}</div><small class="pmeta">Written by ${esc(s.model || "the AI")}${s.cost ? " · " + esc(exactCost(s.cost)) : ""}${s.left_out ? " · the middle of this long chapter was left out" : ""} · <button class="linkbtn" data-chap-redo>Write it again</button></small>`;
-async function lines(url, body, onMsg) {                 // a streamed answer: one JSON object per line
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-  for (;;) { const {value, done} = await rd.read(); if (done) break; buf += dec.decode(value, {stream: true}); let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onMsg(JSON.parse(l)); } }
-}
+const lines = (url, body, onMsg) => Jobs.run(url, body, onMsg);     // an AI job (jobs.js): it goes on, and its summary is saved with the book, if you leave the page
 async function chapterSummary(card, box, i, fresh) {         // the estimate first, then (only if you press the button) the AI call
   const file = card.dataset.file, c = box._R.chapters[i], out = $(`[data-sumbox="${i}"]`, box); out.classList.remove("hide");
   out.innerHTML = `<div class="pmeta">Working out what it would cost…</div>`;
@@ -740,7 +736,7 @@ function folderView(box, id) {
     return;
   }
   missed = null;
-  ["IdeasUI", "AskUI", "MatrixUI", "DiscoverUI", "DraftUI", "ClaimsUI", "SynthUI", "WorkspaceUI"].forEach(n => window[n] && window[n].init(ctx));
+  ["IdeasUI", "AskUI", "MatrixUI", "DiscoverUI", "DraftUI", "ClaimsUI", "SynthUI", "WorkspaceUI", "MakeCards"].forEach(n => window[n] && window[n].init(ctx));
   if (pendingFT) { FVT[id] = pendingFT; pendingFT = null; }
   FV = {box, id, tab: window.IdeasUI ? (FVT[id] || "papers") : "papers"};
   const L = lib(), rows = L.map((r, i) => [r, i]).filter(([r]) => inFolder(r, id)), cards = rows.filter(([r]) => r.card).length;
@@ -942,7 +938,7 @@ async function tagManager() {
 // ---------------------------------------------------------------- public
 function openTab(t) { F.tab = t; if (ctx.go && t === "folders") return ctx.go({view: "lib", j: null, tab: "folders"}); if (TOP) tabs(TOP.el, TOP.opts); }
 window.LibraryUI = {
-  init(c) { ctx = c; const wire = () => ["IdeasUI", "AskUI", "MatrixUI", "DiscoverUI", "FoldersUI", "DropImport", "Palette", "Activity", "DraftUI", "ClaimsUI", "SynthUI", "ReviewUI", "WorkspaceUI", "BibImport"].forEach(n => window[n] && window[n].init(c)); wire(); addEventListener("load", wire, {once: true});   /* the other tab modules may still be loading */ wireRows(); return Promise.all([loadFolders(), loadTags()]); },
+  init(c) { ctx = c; const wire = () => ["IdeasUI", "AskUI", "MatrixUI", "DiscoverUI", "FoldersUI", "DropImport", "Palette", "Activity", "DraftUI", "ClaimsUI", "SynthUI", "ReviewUI", "WorkspaceUI", "BibImport", "MakeCards"].forEach(n => window[n] && window[n].init(c)); wire(); addEventListener("load", wire, {once: true});   /* the other tab modules may still be loading */ wireRows(); return Promise.all([loadFolders(), loadTags()]); },
   row, readyKey, top, shelf, folderView, folderName, folderTab, addDialog, openTab, bookSummaryHtml, showChapters, summarised,
   refreshFolders: loadFolders, state: F, redrawRow,
   folderCount: () => FOLDERS.filter(f => !f.parent).length, folders: () => FOLDERS,                 // (the folders at the top: what the sidebar and the Folders page list)

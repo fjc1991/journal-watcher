@@ -1398,6 +1398,17 @@ pl.FEED_HOST_PAUSE = 0                                                          
             page.click('[data-k="clear"]'); page.wait_for_selector(".am-log .empty"); page.wait_for_timeout(900)
             check("clearing the conversation deletes its file", not os.path.exists(os.path.join(TMP, "Papers", "_folders", "lab.ask.json")))
 
+            # "Make N cards" where a tab says papers have no card (here the Matrix): one press makes them, in the background, and the tab is drawn again with them
+            cp_ = sidecar(2, ".card.json"); os.replace(cp_, cp_ + ".keep")
+            try:
+                page.click('.fvtabs [data-ft="matrix"]'); page.wait_for_selector('[data-mc="lab"]', timeout=30000)
+                check("the Matrix tab offers 'Make 1 card' for the paper whose card is missing", "Make 1 card" in page.inner_text('[data-mc="lab"]'), page.inner_text('[data-mc="lab"]'))
+                n_card_ = len([b for _, b in SEEN if b.get("messages") and str(b["messages"][0].get("content", "")).startswith("You build a structured")])
+                page.click('[data-mc="lab"]'); page.wait_for_function("!document.querySelector('[data-mc=\"lab\"]')", timeout=60000); page.wait_for_selector("table.mx tbody tr", timeout=30000)
+                check("…one press makes it (one model call), and the Matrix is drawn again without the button", os.path.exists(cp_) and len([b for _, b in SEEN if b.get("messages") and str(b["messages"][0].get("content", "")).startswith("You build a structured")]) == n_card_ + 1
+                      and page.locator('[data-mc]').count() == 0 and page.locator("table.mx tbody tr").count() == 3)
+            finally:
+                os.replace(cp_ + ".keep", cp_)          # (the card the later checks were written for)
             page.click('.fvtabs [data-ft="matrix"]'); page.wait_for_selector("table.mx tbody tr", timeout=30000)
             check("the matrix has a row per paper and the default columns from the cards", page.locator("table.mx tbody tr").count() == 3 and page.locator("table.mx thead th[data-col]").count() == 5 and "fixed effects panel" in page.inner_text("table.mx"))
             check("cells carry the pages they come from", page.locator("table.mx .mx-cite").count() >= 6)
@@ -2654,6 +2665,30 @@ pl.FEED_HOST_PAUSE = 0                                                          
             check("a cancelled call still lands in the cost ledger, as an estimate", any(r.get("cancelled") and r.get("estimated") and r.get("out", 0) > 0 and r.get("cost", 0) > 0 for r in lg), str(lg)[:300])
             page.fill("#ask-q", "How many firms are on the platform?"); page.click('#reader [data-k="send"]'); page.wait_for_selector(".ask-turn [data-t='regen']", timeout=30000); page.click("#aibtn"); page.wait_for_selector("#aitray:not(.hide) .at-job.done")
             check("a finished job stays in the list with what it cost and a way back to it", page.locator("#aitray .at-job.done").count() >= 1 and page.locator("#aitray .at-job.done [data-at=open]").count() >= 1 and "$" in page.inner_text("#aitray .at-job.done .at-c"))
+            # like downloads: a second question while the first is still being written, and the page closed in the middle
+            page.keyboard.press("Escape"); page.mouse.click(5, 400)
+            n_t0 = page.locator(".ask-turn").count()
+            page.fill("#ask-q", "SLOW keep writing while I ask another"); page.click('#reader [data-k="send"]')
+            page.wait_for_function("document.querySelectorAll('.ask-turn').length === %d" % (n_t0 + 1))
+            page.fill("#ask-q", "How many firms took part?"); page.click('#reader [data-k="send"]')
+            page.wait_for_selector(".ask-turn >> nth=-1 >> [data-t='regen']", timeout=30000)
+            slow_ = [j for j in api("/api/activity")["jobs"] if j["kind"] == "ask" and "SLOW keep" in j["label"] and not j["ended"]]
+            check("a second question is answered while the first is still being written: nothing waits for another answer",
+                  len(slow_) == 1 and page.locator(".ask-turn").count() == n_t0 + 2 and "How many firms" in page.inner_text(".ask-turn >> nth=-1") and "SLOW keep" in page.inner_text(".ask-turn >> nth=-2"), str(slow_)[:300])
+            sid_ = slow_[0]["id"] if slow_ else ""; ch0_ = slow_[0]["chars"] if slow_ else 0
+            page.goto("about:blank"); time.sleep(1.5)
+            j_ = next((j for j in api("/api/activity")["jobs"] if j["id"] == sid_), {})
+            check("closing the page does not stop the answer: the server goes on writing it", j_ and not j_["ended"] and not j_["cancelling"] and j_["chars"] > ch0_, str(j_)[:300])
+            page.goto(base + "/#/library"); page.wait_for_selector("#lf-q"); page.click("#lf-list"); page.wait_for_selector("#lib-results .librow")
+            page.locator('#lib-results .librow:has-text("Chatbots and Customer Trust") [data-read]').click(); page.wait_for_selector(".rd-band .textLayer span", timeout=30000)
+            page.click('.rd-tabs button[data-tab="ask"]')
+            slow_sel_ = '.ask-turn:has-text("SLOW keep writing")'
+            page.wait_for_selector(slow_sel_ + ':has-text("slow answer words")', timeout=15000)
+            len0_ = len(page.inner_text(slow_sel_)); page.wait_for_timeout(1200)
+            check("opened again, the paper's Ask shows the answer still being written, from its start, and it goes on; the other answer was saved by the server, once",
+                  page.locator(slow_sel_).count() == 1 and len(page.inner_text(slow_sel_)) > len0_ and page.locator('.ask-turn:has-text("How many firms took part?")').count() == 1)
+            api("/api/activity/cancel", {"id": sid_}); page.wait_for_selector(slow_sel_ + " .errbox.cancelled", timeout=15000)
+            check("…and Cancel in the tray stops it there", "Cancelled" in page.inner_text(slow_sel_))
             api("/api/ai/config", {"budget": {"monthly_usd": 0.0001}})
             n_t = page.locator(".ask-turn").count(); page.fill("#ask-q", "Does local-only stop this?"); page.click('#reader [data-k="send"]'); page.wait_for_selector(".ask-turn >> nth=-1 >> .errbox.budget", timeout=15000)
             check("an AI problem is a box that says what to do: here the monthly budget is used up, with buttons to the usage and the AI settings, and Try again", "budget" in page.inner_text(".ask-turn >> nth=-1 >> .errbox").lower() and page.locator(".ask-turn >> nth=-1 >> .errbox [data-eb=settings]").count() == 1 and page.locator(".ask-turn >> nth=-1 >> .errbox [data-eb=usage]").count() == 1 and page.locator(".ask-turn >> nth=-1 >> .errbox [data-t=regen]").count() == 1, page.inner_text(".ask-turn >> nth=-1 >> .errbox"))

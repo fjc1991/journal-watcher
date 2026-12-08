@@ -3,24 +3,20 @@
 //             suggestions grouped by meaning — a limitation several papers share is a gap.
 //   Ideas Lab: your brief -> current events from a web search (you untick or add) -> ideas generated from the evidence, scored by a tough
 //             "editor" and checked against OpenAlex -> a board you star, shortlist, annotate, develop into an outline and export.
-// Server streams are newline-delimited JSON ({type: status|progress|events|ideas|text|paper|done|error}).
+// The AI work is done in jobs (jobs.js) whose messages are {type: status|progress|events|ideas|text|paper|done|error}; they go on if you leave the tab. The Lab's
+// jobs all change the folder's one board, so they run one after another: one asked for while another runs waits its turn (and says so).
 import {errInline, errBox, notifyError, $, $$, esc, ico, api, toast, debounce, md, progress, aboutCost, exactCost, budgetOk} from "./state.js";
 import {frame, kv, callout, mdParts, sectionsHtml, wire as wireOut} from "./output.js";
+import * as Jobs from "./jobs.js";
+import * as MC from "./makecards.js";
 
 let ctx = null;
 const money = aboutCost;
 const lib = () => (ctx ? ctx.getLib() : []);
-const L = {fid: null, doc: null, cards: null, est: null, filter: "all", sort: "score", busy: false, itab: {}, showRejected: false};
+const L = {fid: null, doc: null, cards: null, est: null, filter: "all", sort: "score", itab: {}, showRejected: false, get busy() { return Jobs.busy(LKEY(L.fid)); }};
+const running = new Map();       // fid -> which step of the Lab is running there ("events" | "gen" | "dev")
+const LKEY = fid => "lab:" + fid, hereL = fid => L.fid === fid && L.root && L.root.isConnected;
 
-async function ndjson(url, body, onMsg) {
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-  for (;;) {
-    const {value, done} = await rd.read(); if (done) break; buf += dec.decode(value, {stream: true}); let i;
-    while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) onMsg(JSON.parse(line)); }
-  }
-}
 function openAt(file, page, quote) {
   const row = lib().find(r => r.file === file);
   if (row) ctx.readPaper(row, quote ? {goto: {page: page || 1, quote}} : {goto: {page: page || 1}, tab: "card"}); else toast("That paper is no longer in your library.");
@@ -49,7 +45,7 @@ export async function evidence(el, fid) {
   const group = (title, xs, n) => `<div class="ev-sec"><h4>${title} <span class="of-n">${xs.length}</span></h4>${names(xs, n)}</div>`;
   const nShared = xs => xs.filter(x => x.n >= 2).length;
   const sections = [
-    {id: "cards", title: "Cards", icon: "card", count: `${c.have}/${c.total}`, collapsed: !c.missing && !!c.have, body: `<div>${c.have === 1 ? "1 paper has" : c.have + " papers have"} a card out of ${c.total}.${ev.stale.length ? ` <span class="of-badge inferred">${ev.stale.length} may be out of date</span>` : ""}</div><div id="ev-prog" class="ev-prog hide"></div>
+    {id: "cards", title: "Cards", icon: "card", count: `${c.have}/${c.total}`, collapsed: !c.missing && !!c.have, body: `<div>${c.have === 1 ? "1 paper has" : c.have + " papers have"} a card out of ${c.total}.${ev.stale.length ? ` <span class="of-badge inferred">${ev.stale.length} may be out of date</span>` : ""}</div>
       ${c.missing && c.have ? `<div class="pmeta" style="margin-top:6px">Without a card: ${ev.missing.map(m => esc(m.title)).join(" · ")}</div>` : ""}
       ${!c.have ? `<div class="pmeta" style="margin-top:8px">A paper card is a short, cited summary of one paper (question, theory, method, findings, limitations, future research). It is what this tab and the Ideas Lab read. You can also make one in the reader’s <b>Card</b> tab.</div>` : ""}`},
     c.have ? {id: "about", title: "What these papers are about", short: "About", icon: "ideas", count: nShared(ev.topics) + nShared(ev.theories) + nShared(ev.methods) + nShared(ev.constructs) + " shared", body: group("Topics", ev.topics) + group("Theories", ev.theories) + group("Methods", ev.methods) + group("Constructs", ev.constructs, 20) + `<div class="pmeta">The number is how many papers share it; hover for which.</div>`} : null,
@@ -59,24 +55,10 @@ export async function evidence(el, fid) {
   ];
   el.innerHTML = frame({tool: "evidence", kind: "Evidence", icon: "evidence", key: "evidence:" + fid, title: c.have ? `What ${c.have} paper${c.have === 1 ? "" : "s"} say together` : "No cards yet", sections,
     meta: [{t: `${c.have} of ${c.total} with a card`}, c.have ? {t: nShared(ev.limitations) + " shared limitation" + (nShared(ev.limitations) === 1 ? "" : "s")} : null, ev.stale.length ? {t: ev.stale.length + " out of date", cls: "edited"} : null],
-    actions: `${c.missing ? `<button class="btn primary small" id="ev-make">${ico("card", "sm")} Make ${c.missing} card${c.missing === 1 ? "" : "s"}${r.estimate.cards != null ? " · " + money(r.estimate.cards) : ""}</button>` : ""}${c.have ? `<button class="btn small" id="ev-exp">${ico("download", "sm")} Export cards (Markdown)</button>` : ""}`});
+    actions: `${c.missing ? MC.html(fid, c.missing, r.estimate.cards, {id: "ev-make"}) : ""}${c.have ? `<button class="btn small" id="ev-exp">${ico("download", "sm")} Export cards (Markdown)</button>` : ""}`});
   wireOut(el);
   el.onclick = e => { const o = e.target.closest("[data-open]"); if (o) openAt(o.dataset.open, +o.dataset.page, o.dataset.q); };
   $("#ev-exp", el)?.addEventListener("click", () => dl("/api/export/cards?folder=" + encodeURIComponent(fid)));
-  $("#ev-make", el)?.addEventListener("click", async () => {
-    if (!(await budgetOk(r.estimate.cards))) return;
-    const prog = $("#ev-prog", el), btn = $("#ev-make", el); btn.disabled = true; prog.classList.remove("hide"); prog.innerHTML = "Starting…"; let total = 0, ok = 0; const errs = [];
-    try {
-      await ndjson("/api/ai/cards", {folder: fid}, m => {
-        if (m.type === "start") { total = m.total; prog.innerHTML = `Making ${total} card${total === 1 ? "" : "s"}, three at a time…`; }
-        else if (m.type === "paper") { ok = m.done; prog.innerHTML = `<b>${ok} of ${total}</b> done · last: ${esc(m.title.slice(0, 70))}${errs.length ? ` · ${errs.length} failed` : ""}`; }
-        else if (m.type === "error") errs.push(m);
-        else if (m.type === "done") { toast(`Made ${m.made} card${m.made === 1 ? "" : "s"}${m.cost ? " · " + exactCost(m.cost) : ""}.`);
-          prog.innerHTML = `Made <b>${m.made}</b> card${m.made === 1 ? "" : "s"}${m.cost ? " · " + exactCost(m.cost) : ""}.${errs.length ? `<div class="ask-warn">${errs.map(x => esc((x.title || "").slice(0, 50) + ": " + x.error)).join("<br>")}</div>` : ""}`; }
-      });
-    } catch (e) { prog.innerHTML = errBox(e, {retry: 'data-retry="#ev-make"'}); }
-    if (ctx) await ctx.reload(); window.LibraryUI && window.LibraryUI.updateFolderHead(); if (!errs.length) evidence(el, fid); else btn.disabled = false;
-  });
 }
 
 // ================================================================ Ideas Lab
@@ -111,12 +93,13 @@ export async function lab(el, fid) {
   ["lb-focus", "lb-cons"].forEach(id => $("#" + id, el).addEventListener("input", brief)); ["lb-n", "lb-amb"].forEach(id => $("#" + id, el).addEventListener("change", brief));
   el.onclick = onClick; el.onchange = onChange; el.oninput = onInput; wireOut(el);
   renderAll(); estimate();
+  if (!L.busy) adoptLab(fid);
 }
 const renderAll = () => { renderCards(); renderEvents(); renderGen(); renderBoard(); };
 function renderCards() {
   const c = L.cards, el = $("#lb-cards", L.root); if (!el) return;
-  el.innerHTML = c.have >= 2 ? `Built from <b>${c.have}</b> paper card${c.have === 1 ? "" : "s"}${c.missing ? ` — ${c.missing} paper${c.missing === 1 ? "" : "s"} without a card ${c.missing === 1 ? "is" : "are"} left out (make them in the <button class="linkbtn" data-k="evtab">Evidence tab</button>)` : ""}.`
-    : `<span class="ask-warn" style="display:inline-block">The lab needs paper cards for at least two papers; this folder has ${c.have}. <button class="linkbtn" data-k="evtab">Make them in the Evidence tab</button>.</span>`;
+  el.innerHTML = c.have >= 2 ? `Built from <b>${c.have}</b> paper card${c.have === 1 ? "" : "s"}${c.missing ? ` — ${c.missing} paper${c.missing === 1 ? "" : "s"} without a card ${c.missing === 1 ? "is" : "are"} left out ${MC.html(L.fid, c.missing)}` : ""}.`
+    : `<span class="ask-warn" style="display:inline-block">The lab needs paper cards for at least two papers; this folder has ${c.have}. </span> ${MC.html(L.fid, c.missing)}`;
 }
 async function estimate() {
   if (!L.root || L.cards.have < 2) return;
@@ -128,21 +111,43 @@ async function estimate() {
 function renderEvents() {
   const el = $("#lab-events", L.root); if (!el) return; const ev = L.doc.events, items = ev.items;
   el.innerHTML = `<div class="pmeta">The provider’s web search looks for regulation, launches, incidents and market shifts around your papers’ topics. Untick anything you don’t want; <b>the model may only cite events listed here</b>.</div>
-    <div class="row" style="gap:8px;margin:8px 0;flex-wrap:wrap"><button class="btn" data-k="events"${L.busy || L.cards.have < 2 ? " disabled" : ""}>🌐 ${ev.fetched ? "Search again" : "Search current events"}${L.est && L.est.events != null ? " · " + money(L.est.events) : ""}</button>
+    <div class="row" style="gap:8px;margin:8px 0;flex-wrap:wrap"><button class="btn" data-k="events"${L.cards.have < 2 ? " disabled" : ""}>🌐 ${ev.fetched ? "Search again" : "Search current events"}${L.est && L.est.events != null ? " · " + money(L.est.events) : ""}</button>
       <button class="btn" data-k="addevent">＋ Add one of my own</button><span class="pmeta" id="ev-st"></span></div>
     ${items.map((e, i) => `<label class="lab-event"><input type="checkbox" data-ev="${i}"${e.keep !== false ? " checked" : ""}><span><b>${esc(e.id)}</b> ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)}
         <small>${esc(e.date || "undated")}${e.user ? " · yours" : e.verified === true ? " · ✓ found in the search results" : e.verified === false ? " · ⚠ link not among the search results" : ""}</small>
         <span class="pmeta">${esc(e.summary)}${e.why ? " — <i>" + esc(e.why) + "</i>" : ""}</span></span>${e.user ? `<button class="cd-x" data-delevent="${i}" style="opacity:1" title="Remove">✕</button>` : ""}</label>`).join("") || `<div class="pmeta">${ev.fetched ? "The search found nothing usable." : "No events yet — the ideas will rest on the papers alone."}</div>`}
     ${ev.fetched ? `<div class="pmeta">Searched ${esc(ev.fetched.slice(0, 10))} · ${esc(ev.model || "")}${ev.cost ? " · " + exactCost(ev.cost) : ""}</div>` : ""}`;
+  labStatus(L.fid, "events");
 }
-async function findEvents() {
-  if (L.busy) return; L.busy = true; renderEvents(); const st = () => $("#ev-st", L.root);
-  try { await saveNow();          // what you typed so far is on the board before the server changes it
-    await ndjson("/api/ai/ideas/events", {id: L.fid, focus: $("#lb-focus", L.root).value}, m => {
-    if (m.type === "status" && st()) progress(st(), m); else if (m.type === "events") { const b = L.doc.brief; L.doc = m.doc; L.doc.brief = b; } else if (m.type === "error") throw new Error(m.error);
+// one Lab job at a time for each folder (they all change its board); one asked for meanwhile waits its turn
+const waiting = new Map();       // fid -> [{what, go}]
+function labRun(fid, what, go) {
+  if (!Jobs.busy(LKEY(fid))) return go();
+  (waiting.get(fid) || waiting.set(fid, []).get(fid)).push({what, go});
+  toast(`${what} will start when the Ideas Lab has finished what it is doing.`); if (hereL(fid)) { renderEvents(); renderGen(); }
+}
+function labNext(fid) { const q = waiting.get(fid), n = q && q.shift(); if (n) n.go(); }
+const queued = fid => (waiting.get(fid) || []).length;
+function labStatus(fid, which) {           // the status line of a step, after the step was drawn again
+  const st = $(which === "events" ? "#ev-st" : "#gen-st", L.root); if (!st || !hereL(fid)) return;
+  const last = Jobs.lastStatus(LKEY(fid)), q = queued(fid);
+  if (Jobs.busy(LKEY(fid)) && running.get(fid) === which) progress(st, last || {msg: "Working…"}); else if (q && !st.textContent) st.textContent = `${q} waiting for the job that is running`;
+}
+async function labJob(fid, which, what, onMsg) {       // which: "events" | "gen" | "dev" (where its progress shows)
+  running.set(fid, which);
+  const shown = () => { if (hereL(fid)) { renderEvents(); renderGen(); labStatus(fid, which); } };
+  try { return await Jobs.track(LKEY(fid), what, onMsg, shown); } finally { running.delete(fid); }
+}
+function findEvents() { const fid = L.fid, focus = $("#lb-focus", L.root).value; labRun(fid, "The search for current events", () => runEvents(fid, focus)); }
+async function runEvents(fid, focus) {
+  const st = () => hereL(fid) && $("#ev-st", L.root);
+  try { if (hereL(fid)) await saveNow();          // what you typed so far is on the board before the server changes it
+    await labJob(fid, "events", {url: "/api/ai/ideas/events", body: {id: fid, focus}}, m => {
+    if (m.type === "status" && st()) progress(st(), m); else if (m.type === "events") { if (hereL(fid)) { const b = L.doc.brief; L.doc = m.doc; L.doc.brief = b; } } else if (m.type === "error") throw new Error(m.error);
     else if (m.type === "done") { toast(m.found ? `${m.found} event${m.found === 1 ? "" : "s"} found${m.cost ? " · " + exactCost(m.cost) : ""}.` : "The search found no usable events" + (m.note ? ": " + m.note.slice(0, 120) : "") + "."); if (!m.found && st()) st().textContent = m.note || ""; } }); }
   catch (e) { notifyError(e); }
-  L.busy = false; renderEvents(); renderGen(); estimate();
+  if (hereL(fid)) { renderEvents(); renderGen(); estimate(); }
+  labNext(fid);
 }
 function addEvent() {
   const title = prompt("What happened? (a short title)"); if (!title || !title.trim()) return;
@@ -153,20 +158,23 @@ function addEvent() {
 // -- generate
 function renderGen() {
   const el = $("#lab-gen", L.root); if (!el) return; const ok = L.cards.have >= 2, n = L.doc.brief.n;
-  el.innerHTML = `<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-k="gen"${L.busy || !ok ? " disabled" : ""}>💡 Generate ${n} ideas${L.est && L.est.generate != null ? " · " + money(L.est.generate) : ""}</button>
+  el.innerHTML = `<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-k="gen"${!ok ? " disabled" : ""}>💡 Generate ${n} ideas${L.est && L.est.generate != null ? " · " + money(L.est.generate) : ""}</button>
     <select id="lab-mode" title="What happens to ideas already on the board"><option value="add">Add to the board</option><option value="replace">Replace ideas I haven’t starred or shortlisted</option></select>
     <span class="pmeta" id="gen-st"></span></div>
     <div class="pmeta" style="margin-top:6px">Three steps: the ideas are written from your evidence, an “editor” scores them (novelty, feasibility, significance, fit), and OpenAlex is searched for the closest existing work. ${L.est ? `${L.est.papers} paper${L.est.papers === 1 ? "" : "s"} · ${L.doc.events.items.filter(e => e.keep !== false).length} event${L.doc.events.items.filter(e => e.keep !== false).length === 1 ? "" : "s"}.` : ""}</div>`;
+  labStatus(L.fid, "gen");
 }
-async function generate() {
-  if (L.busy) return; L.busy = true; const mode = $("#lab-mode", L.root).value; renderGen(); renderEvents(); const st = () => $("#gen-st", L.root);
-  await saveNow();
-  try { await ndjson("/api/ai/ideas/generate", {id: L.fid, brief: L.doc.brief, mode}, m => {
+function generate() { const fid = L.fid, mode = $("#lab-mode", L.root).value, brief = {...L.doc.brief}; labRun(fid, "Generating ideas", () => runGenerate(fid, mode, brief)); }
+async function runGenerate(fid, mode, brief) {
+  const st = () => hereL(fid) && $("#gen-st", L.root);
+  try { if (hereL(fid)) await saveNow();
+    await labJob(fid, "gen", {url: "/api/ai/ideas/generate", body: {id: fid, brief, mode}}, m => {
     if (m.type === "status" && st()) progress(st(), m); else if (m.type === "progress" && st()) progress(st(), {msg: `Writing the ideas… ${(m.chars / 1000).toFixed(1)}k characters`, step: 2, steps: 4});
-    else if (m.type === "ideas") L.doc = m.doc; else if (m.type === "error") throw new Error(m.error);
+    else if (m.type === "ideas") { if (hereL(fid)) L.doc = m.doc; } else if (m.type === "error") throw new Error(m.error);
     else if (m.type === "done") toast(`${m.made} ideas added${m.cost ? " · " + exactCost(m.cost) : ""}${m.cached ? " (from the saved answer)" : ""}.`); }); }
-  catch (e) { notifyError(e); if ($("#gen-st", L.root)) $("#gen-st", L.root).innerHTML = errInline(e); }
-  L.busy = false; renderGen(); renderEvents(); renderBoard();
+  catch (e) { notifyError(e); if (st()) st().innerHTML = errInline(e); }
+  if (hereL(fid)) { renderGen(); renderEvents(); renderBoard(); }
+  labNext(fid);
 }
 
 // -- the board
@@ -274,16 +282,29 @@ async function onClick(e) {
   else if (a === "copydev") navigator.clipboard.writeText(idea.developed.text).then(() => toast("Outline copied."));
   else if (a === "develop") develop(idea, card);
 }
-async function develop(idea, card) {
+function develop(idea, card) {
   if (idea.developed) { L.itab[idea.id] = "outline"; return redrawIdea(idea.id); }
-  if (L.busy) return; L.busy = true; L.itab[idea.id] = "outline"; redrawIdea(idea.id);
-  const box = $(`#dev-${idea.id}`, L.root); box.classList.remove("empty"); box.innerHTML = `<span class="ask-status">Developing the idea…</span>`; let text = "", cut = false;
-  try { await ndjson("/api/ai/ideas/develop", {id: L.fid, idea: idea.id}, m => {
-    if (m.type === "text") { text += m.delta; box.innerHTML = outlineHtml(idea, text); } else if (m.type === "error") throw new Error(m.error);
-    else if (m.type === "done") { L.doc.rev = m.rev || L.doc.rev; if (m.cut_off) cut = true; else idea.developed = {text, model: m.model, cost: m.cost}; } });
-    if (cut) box.insertAdjacentHTML("beforeend", callout("warn", `This outline was cut off at the model’s length limit; the end is missing, so it was not kept with the idea. <button class="rd-btn" data-a="develop">Develop it again</button>`)); }
-  catch (e) { box.innerHTML = errBox(e, {retry: 'data-a="develop"'}); }
-  L.busy = false; if (idea.developed) redrawIdea(idea.id);
+  const fid = L.fid; L.itab[idea.id] = "outline"; redrawIdea(idea.id);
+  const box = $(`#dev-${idea.id}`, L.root); if (box) { box.classList.remove("empty"); box.innerHTML = `<span class="ask-status">${L.busy ? "Waiting for the job that is running…" : "Developing the idea…"}</span>`; }
+  labRun(fid, "Developing the idea", () => runDevelop(fid, idea));
+}
+async function runDevelop(fid, idea) {
+  const box = () => hereL(fid) && $(`#dev-${idea.id}`, L.root); let text = "", cut = false;
+  try { await labJob(fid, "dev", {url: "/api/ai/ideas/develop", body: {id: fid, idea: idea.id}}, m => {
+    if (m.type === "text") { text += m.delta; if (box()) { box().classList.remove("empty"); box().innerHTML = outlineHtml(idea, text); } } else if (m.type === "error") throw new Error(m.error);
+    else if (m.type === "done") { if (hereL(fid)) L.doc.rev = m.rev || L.doc.rev; if (m.cut_off) cut = true; else idea.developed = {text, model: m.model, cost: m.cost}; } });
+    if (cut && box()) box().insertAdjacentHTML("beforeend", callout("warn", `This outline was cut off at the model’s length limit; the end is missing, so it was not kept with the idea. <button class="rd-btn" data-a="develop">Develop it again</button>`)); }
+  catch (e) { if (box()) box().innerHTML = errBox(e, {retry: 'data-a="develop"'}); }
+  if (hereL(fid) && idea.developed) { const cur = L.doc.ideas.find(x => x.id === idea.id); if (cur) cur.developed = idea.developed; redrawIdea(idea.id); }
+  labNext(fid);
+}
+async function adoptLab(fid) {        // a Lab job started before the page was loaded again: followed, and the board read again when it ends
+  const [j] = await Jobs.find(j => j.kind === "ideas" && j.scope.folder === fid && !j.ended);
+  if (!j || Jobs.busy(LKEY(fid)) || !hereL(fid)) return;
+  const which = /events/.test(j.label) ? "events" : "gen", st = () => hereL(fid) && $(which === "events" ? "#ev-st" : "#gen-st", L.root);
+  try { await labJob(fid, which, j.id, m => { if (m.type === "status" && st()) progress(st(), m); else if (m.type === "error") throw new Error(m.error); }); } catch (e) { notifyError(e); }
+  if (hereL(fid)) lab(L.root, fid);
+  labNext(fid);
 }
 
 window.IdeasUI = {init(c) { ctx = c; }, evidence, lab};

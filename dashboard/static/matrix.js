@@ -2,10 +2,14 @@
 // Built-in columns come from the paper cards (edit them in the reader's Card tab). Your own columns ("Sample size?", "Which industry?") are filled
 // by the model from each paper's closest passages, one call per paper; "Not reported" is a valid answer; click a cell to write your own.
 // The matrix is saved in Papers/_folders/<id>.matrix.json. Export: CSV, Word, LaTeX (with \citet keys), Markdown.
+// Fill is a job (jobs.js): it goes on if you leave the tab, and the table shows it still filling when you come back.
 import {notifyError, $, $$, esc, ico, api, toast, aboutCost, exactCost, budgetOk} from "./state.js";
+import * as Jobs from "./jobs.js";
+import * as MC from "./makecards.js";
 
 let ctx = null;
-const M = {fid: null, t: null, busy: false};
+const KEY = fid => "matrix:" + fid, here = fid => M.fid === fid && M.el && M.el.isConnected, stText = new Map();     // (stText: each folder's fill, how far it has got)
+const M = {fid: null, t: null, get busy() { return Jobs.busy(KEY(M.fid)); }};
 const money = aboutCost;
 const dl = url => { const a = document.createElement("a"); a.href = url; a.download = ""; document.body.append(a); a.click(); a.remove(); };
 function openAt(file, page, quote) {
@@ -17,6 +21,7 @@ export async function mount(el, fid) {
   M.fid = fid; M.el = el; el.innerHTML = `<div class="card ev-card">Building the table…</div>`;
   await load();
   el.onclick = onClick; el.onchange = onChange;
+  if (!M.busy) follow(fid, {adopt: true});          // (a fill started before the page was loaded again)
 }
 async function load() {
   try { M.t = await api("/api/folder/matrix?id=" + encodeURIComponent(M.fid)); }
@@ -32,7 +37,7 @@ function cellHtml(r, c) {
   const pages = (cell.cites || []).map(x => `<button class="mx-cite" data-open="${esc(r.file)}" data-page="${x.page}" data-q="${esc(x.quote || "")}" title="${esc((x.quote || "").slice(0, 140))}…">p. ${x.page}</button>`).join("");
   return `<div class="mx-c ${nr ? "mx-nr" : ""}${c.builtin ? "" : " mx-edit"}"${c.builtin ? "" : ` data-cell="${esc(key)}" title="Click to edit"`}>${txt}</div>${pages}${cell.edited ? `<span class="cd-edmark" title="Written by you">✎</span>` : ""}`;
 }
-function draw() { drawNow(); foldLong(); }
+function draw() { drawNow(); foldLong(); const st = $("#mx-st", M.el); if (st && M.busy) st.textContent = stText.get(M.fid) || "Filling…"; }
 function drawNow() {
   const t = M.t, cols = t.columns, doc = t.doc, custom = doc.custom;
   const fill = t.fill || {cells: 0};
@@ -44,7 +49,7 @@ function drawNow() {
       <span class="pmeta" id="mx-st"></span><span style="flex:1"></span>
       <span class="menuwrap"><button class="btn" data-k="exp">Export ▾</button><div class="menu card hide" id="mx-expmenu"><button data-x="csv">CSV (Excel)</button><button data-x="docx">Word table (.docx)</button><button data-x="tex">LaTeX table</button><button data-x="md">Markdown</button>
         <button data-x="save-docx">Save .docx to my export folder</button><button data-x="save-csv">Save .csv to my export folder</button></div></span></div>
-      <div class="pmeta" style="margin-top:6px">Built-in columns come from the paper cards. “＋ New column” adds a question of your own that the model answers for every paper, quoting the page.${t.missing_cards ? ` <span class="cd-tag">${t.missing_cards} paper${t.missing_cards === 1 ? " has" : "s have"} no card</span> — make cards in the Evidence tab.` : ""}</div></div>
+      <div class="pmeta" style="margin-top:6px">Built-in columns come from the paper cards. “＋ New column” adds a question of your own that the model answers for every paper, quoting the page.${t.missing_cards ? ` <span class="cd-tag">${t.missing_cards} paper${t.missing_cards === 1 ? " has" : "s have"} no card</span> ${MC.html(M.fid, t.missing_cards)}` : ""}</div></div>
     <div class="mx-legend"><span><i class="mx-kb"></i>from the paper cards</span><span><i class="mx-ky"></i>your own columns</span><span><i class="mx-knr">abc</i>not reported in the paper</span></div></div>
     ${t.rows.length ? `<div class="mx-wrap"><table class="mx"><thead><tr><th class="mx-p">Paper</th>${cols.map((c, i) => `<th data-col="${esc(c.id)}" class="${c.builtin ? "mx-b" : "mx-y"}"><div class="mx-h">${esc(c.name)}${c.builtin ? "" : ` <span class="cd-tag">yours</span>`}</div>
         <div class="mx-hb"><button data-mv="${i}|-1" title="Move left"${i ? "" : " disabled"}>◀</button><button data-mv="${i}|1" title="Move right"${i < cols.length - 1 ? "" : " disabled"}>▶</button><button data-hide="${esc(c.id)}" title="Hide this column">✕</button></div></th>`).join("")}</tr></thead>
@@ -126,23 +131,22 @@ function editCell(td) {
   ta.onblur = () => commit(false); ta.onkeydown = e => { if (e.key === "Escape") commit(true); else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ta.blur(); } };
 }
 async function fill() {
-  if (M.busy || !(await budgetOk((M.t.fill || {}).cost))) return; M.busy = true; draw(); const st = () => $("#mx-st", M.el); let total = 0, errs = 0;
-  try {
-    const r = await fetch("/api/ai/matrix/fill", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: M.fid})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-    for (;;) {
-      const {value, done} = await rd.read(); if (done) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "start") { total = m.total; if (st()) st().textContent = `Reading ${total} paper${total === 1 ? "" : "s"}…`; }
-        else if (m.type === "paper") { const row = M.t.rows.find(x => x.key === m.key); if (row) Object.assign(row.cells, m.cells); if (st()) st().textContent = `${m.done} of ${m.total} papers done`; M.busy = true; const keep = st() && st().textContent; draw(); if (st()) st().textContent = keep; }
-        else if (m.type === "error") { errs++; if (!m.file) throw new Error(m.error); toast((m.title || "A paper").slice(0, 40) + ": " + m.error); }
-        else if (m.type === "done") toast(`${m.made} paper${m.made === 1 ? "" : "s"} filled${m.cost ? " · " + exactCost(m.cost) : ""}${errs ? ` · ${errs} failed` : ""}.`);
-      }
-    }
-  } catch (e) { notifyError(e); }
-  M.busy = false; await load();
+  if (M.busy || !(await budgetOk((M.t.fill || {}).cost))) return;
+  return follow(M.fid, {url: "/api/ai/matrix/fill", body: {id: M.fid}});
+}
+async function follow(fid, what) {          // a fill to its end, wherever you are by then: the table fills in while its folder's tab is open
+  const st = () => here(fid) && $("#mx-st", M.el), say = t => { stText.set(fid, t); if (st()) st().textContent = t; }; let errs = 0;
+  const onMsg = m => {
+    if (m.type === "start") say(`Reading ${m.total} paper${m.total === 1 ? "" : "s"}…`);
+    else if (m.type === "paper") { stText.set(fid, `${m.done} of ${m.total} papers done`); const row = here(fid) && M.t && M.t.rows.find(x => x.key === m.key); if (row) { Object.assign(row.cells, m.cells); draw(); } }
+    else if (m.type === "error") { errs++; if (!m.file) throw new Error(m.error); if (here(fid)) toast((m.title || "A paper").slice(0, 40) + ": " + m.error); }
+    else if (m.type === "done") toast(`${m.made} paper${m.made === 1 ? "" : "s"} filled${m.cost ? " · " + exactCost(m.cost) : ""}${errs ? ` · ${errs} failed` : ""}.`);
+  };
+  const shown = () => { if (!stText.has(fid)) stText.set(fid, "Starting…"); if (here(fid) && M.t) draw(); };
+  const p = what.adopt ? Jobs.adopt(KEY(fid), j => j.kind === "matrix" && j.scope.folder === fid, onMsg, shown) : Jobs.track(KEY(fid), what, onMsg, shown);
+  try { if (await p === null) return; } catch (e) { notifyError(e); }
+  stText.delete(fid);
+  if (here(fid)) await load();
 }
 
 window.MatrixUI = {init(c) { ctx = c; }, mount};

@@ -2,15 +2,18 @@
 // contribution) and drawn on the page as ghost highlights. A density slider chooses how many (key points · more · everything), a click on a ghost
 // highlights it (or dismisses it), "Highlight all shown" accepts what you see. Accepted ones become real highlights, coloured by lens and tagged
 // "lens: finding" etc., so they show up in the Highlights tab, the Library's highlights hub and exports like any other.
-// Server: GET /api/doc/skim (saved proposals, lenses, cost), POST /api/ai/skim (stream: status | progress | skim | done | error), POST /api/doc/skim (dismissed ids).
+// Server: GET /api/doc/skim (saved proposals, lenses, cost), POST /api/ai/skim (a job, jobs.js: status | progress | skim | done | error; it goes on if you open another paper), POST /api/doc/skim (dismissed ids).
 import {notifyError, S, $, $$, esc, toast, on, api, colorOf, clamp, debounce, aboutCost, exactCost} from "./state.js";
 import * as N from "./notes.js";
 import * as T from "./text.js";
 import {frame, wire as wireOut} from "./output.js";
+import * as Jobs from "./jobs.js";
 
 const DENS = ["Key points", "More", "Everything"];
 const money = aboutCost;
-const K = {on: null, loaded: null, data: null, lenses: [], est: null, dens: 2, off: new Set(), dismissed: new Set(), cur: -1, busy: false, status: ""};
+const runs = new Map();          // file -> {st}: the skims being made (for any paper, the open one or not)
+const K = {on: null, loaded: null, data: null, lenses: [], est: null, dens: 2, off: new Set(), dismissed: new Set(), cur: -1,
+  get busy() { return runs.has(S.file); }, get status() { return (runs.get(S.file) || {}).st || ""; }};
 let bar, pop, root;
 const ls = {get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } }};
 
@@ -48,6 +51,7 @@ async function load() {
     K.lenses = r.lenses; K.est = r.estimate || null; K.data = r.skim; K.dismissed = new Set((r.skim || {}).dismissed || []);
     if (K.data) await place();
   } catch (e) { K.loaded = null; toast(e.status === 501 ? "AI features aren’t set up, so the skim layer can’t be made." : e.message); }
+  if (!runs.has(f)) { const [j] = await Jobs.find(j => j.kind === "skim" && j.scope.file === f); if (j && !runs.has(f) && S.file === f) watch(j.id, f); }      // (one started before the page was loaded again)
 }
 // where each proposed sentence sits on its page (rects as fractions of the page), found from the same text the search uses
 async function place() {
@@ -127,25 +131,28 @@ function step(d) {
 
 // ---------------------------------------------------------------- making the skim
 async function make(fresh) {
-  if (K.busy) return; K.busy = true; K.status = "Reading the paper…"; draw();
+  const file = S.file; if (!file || runs.has(file)) return;
+  runs.set(file, {st: "Reading the paper…"}); draw();
+  let id; try { id = await Jobs.start("/api/ai/skim", {file, fresh}); } catch (e) { runs.delete(file); draw(); return notifyError(e); }
+  watch(id, file);
+}
+async function watch(id, file) {         // follow a skim job to its end, wherever you are by then: the sentences are placed if its paper is open
+  const run = {st: "Reading the paper…"}, here = () => S.file === file; runs.set(file, run);
+  if (here()) draw();
+  let done = null, data = null;
   try {
-    const r = await fetch("/api/ai/skim", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({file: S.file, fresh})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", done = null;
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "status") K.status = m.msg; else if (m.type === "progress") K.status = `Choosing sentences… ${(m.chars / 1000).toFixed(1)}k characters`;
-        else if (m.type === "skim") { K.data = m.skim; K.dismissed = new Set(m.skim.dismissed || []); } else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-        if (m.type === "status" || m.type === "progress") draw();
-      }
-    }
-    if (S.meta) S.meta.skim = true;
-    K.status = "Placing the sentences on the page…"; draw(); await place();
-    if (done && !done.existing) toast("Skimmed" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
-  } catch (e) { notifyError(e); }
-  K.busy = false; draw(); S.fn.repaint();
+    await Jobs.follow(id, m => {
+      if (m.type === "status") run.st = m.msg; else if (m.type === "progress") run.st = `Choosing sentences… ${(m.chars / 1000).toFixed(1)}k characters`;
+      else if (m.type === "skim") data = m.skim; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
+      if ((m.type === "status" || m.type === "progress") && here()) draw();
+    });
+  } catch (e) { runs.delete(file); if (here()) draw(); return notifyError(e); }
+  if (!here()) { runs.delete(file); return; }                 // (made while you read another paper: it is there when you come back)
+  if (data) { K.data = data; K.dismissed = new Set(data.dismissed || []); K.loaded = file; }
+  if (S.meta) S.meta.skim = true;
+  run.st = "Placing the sentences on the page…"; draw();
+  try { if (K.data) await place(); if (done && !done.existing) toast("Skimmed" + (done.cost != null ? " · " + exactCost(done.cost) : "") + "."); } catch (e) { notifyError(e); }
+  runs.delete(file); draw(); S.fn.repaint();
 }
 
 // ---------------------------------------------------------------- accepting and dismissing

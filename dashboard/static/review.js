@@ -3,10 +3,11 @@
 // Make cards from papers that have a card (one model call per six papers; every card has to rest on notes it was given, and carries the page it came from), add your own,
 // browse and edit all of them, suspend or delete any. Saved in Papers/_flashcards.json. Server: GET /api/flashcards, POST /api/flashcards/{rate,add,update,delete,settings}, POST /api/ai/flashcards[/estimate].
 import {$, $$, esc, ico, api, toast, notifyError, errInline, debounce, progress, aboutCost, exactCost} from "./state.js";
+import * as Jobs from "./jobs.js";
 
 const inF = (r, id) => window.LibraryUI && window.LibraryUI.inFolder ? window.LibraryUI.inFolder(r, id) : (r.folders || []).includes(id);      // (in the folder or a folder inside it)
 let ctx = null;
-const R = {el: null, d: null, view: "study", queue: [], shown: false, done: 0, total: 0, folder: "", sel: new Set(), per: 8, q: "", showSusp: false, edit: null, busy: false, last: null};
+const R = {el: null, d: null, view: "study", queue: [], shown: false, done: 0, total: 0, folder: "", sel: new Set(), per: 8, q: "", showSusp: false, edit: null, last: null, get busy() { return Jobs.busy("flashcards"); }};
 const money = aboutCost;
 const days = n => n <= 0 ? "today" : n === 1 ? "1 day" : n < 14 ? n + " days" : n < 60 ? Math.round(n / 7) + " weeks" : Math.round(n / 30) + " months";
 const rowOf = f => ctx.getLib().find(r => r.file === f);
@@ -16,7 +17,8 @@ export async function mount(el) {
   R.el = el; el.innerHTML = `<div class="card ev-card">Loading your cards…</div>`;
   if (!el._rv) { el._rv = true; el.addEventListener("click", onClick); el.addEventListener("change", onChange); el.addEventListener("input", onInput); }
   if (!R.keys) { R.keys = true; document.addEventListener("keydown", onKey); }
-  await load(); R.view = "study"; startSession(); draw();
+  await load(); R.view = Jobs.busy("flashcards") ? "make" : "study"; startSession(); draw();
+  if (!Jobs.busy("flashcards")) followMaking({adopt: true});        // (cards being made since before the page was loaded again)
 }
 async function load() {
   R.d = await api("/api/flashcards?all=1" + (R.folder ? "&folder=" + encodeURIComponent(R.folder) : ""));
@@ -35,6 +37,7 @@ function draw() {
       <label class="rv-scope">Cards from <select id="rv-folder"><option value="">all my papers</option>${(window.LibraryUI && window.LibraryUI.folderTree && window.LibraryUI.folderTree().length ? window.LibraryUI.folderTree() : folders).map(f => `<option value="${esc(f.id)}"${R.folder === f.id ? " selected" : ""}>📁 ${esc((f.path || [f.name]).join(" › "))}</option>`).join("")}</select></label></div></div>
     <div id="rv-body">${body()}</div>`;
   if (R.view === "make") estimate();
+  const st = $("#rv-st", R.el), last = Jobs.lastStatus("flashcards"); if (st && R.busy) progress(st, last || {msg: "Making the cards…"});
 }
 function body() {
   if (R.view === "study") return study();
@@ -137,21 +140,20 @@ function onKey(e) {
   else if (R.shown && /^[1-4]$/.test(e.key)) { e.preventDefault(); rate(+e.key); }
 }
 async function generate() {
-  if (R.busy || !R.sel.size) return; R.busy = true; const st = () => $("#rv-st", R.el); const btn = $('[data-rv="go"]', R.el); if (btn) btn.disabled = true;
+  if (R.busy || !R.sel.size) return; const btn = $('[data-rv="go"]', R.el); if (btn) btn.disabled = true;
+  return followMaking({url: "/api/ai/flashcards", body: {files: [...R.sel], per: R.per}});
+}
+async function followMaking(what) {        // a flashcards job to its end, wherever you are by then (it goes on if you leave the tab)
+  const st = () => R.el && R.el.isConnected && $("#rv-st", R.el); let res = null, done = null;
+  const onMsg = m => { if (m.type === "status" && st()) progress(st(), m); else if (m.type === "cards") res = m; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error); };
   try {
-    const r = await fetch("/api/ai/flashcards", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({files: [...R.sel], per: R.per})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", res = null, done = null;
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "status" && st()) progress(st(), m); else if (m.type === "cards") res = m; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
-    R.busy = false; R.sel.clear(); await load(); startSession(); R.view = "study"; draw();
+    const shown = () => { if (R.el && R.el.isConnected && R.d) { if (what.adopt) R.view = "make"; draw(); } };
+    const r = what.adopt ? await Jobs.adopt("flashcards", j => j.kind === "flashcards", onMsg, shown) : await Jobs.track("flashcards", what, onMsg, shown);
+    if (r === null) return;
+    R.sel.clear(); await load();
+    if (R.el && R.el.isConnected) { startSession(); R.view = "study"; draw(); }
     toast(`${res ? res.added : 0} card${res && res.added === 1 ? "" : "s"} added${res && res.skipped ? " · " + res.skipped + " were already yours" : ""}${res && res.dropped ? " · " + res.dropped + " dropped (no note behind them)" : ""}${done && done.cost != null ? " · " + exactCost(done.cost) : ""}.`);
-  } catch (e) { R.busy = false; draw(); if (st()) st().innerHTML = errInline(e); if (!/Cancelled/.test(e.message)) notifyError(e); }
+  } catch (e) { if (R.el && R.el.isConnected && R.d) { draw(); if (st()) st().innerHTML = errInline(e); } if (!/Cancelled/.test(e.message)) notifyError(e); }
 }
 
 window.ReviewUI = {init(c) { ctx = c; }, mount, refreshBadge};
