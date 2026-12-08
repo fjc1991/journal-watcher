@@ -90,6 +90,8 @@ class Rescue:
                 self.page.screenshot(path=os.path.join(ARTIFACTS, "stopped.png"))
                 with open(os.path.join(ARTIFACTS, "stopped-page.txt"), "w", encoding="utf-8") as f:
                     f.write(self.page.url + "\n\n" + self.page.inner_text("body")[:20000])
+                with open(os.path.join(ARTIFACTS, "stopped-js-errors.txt"), "w", encoding="utf-8") as f:       # (what the page itself reported, last ones last)
+                    f.write("\n".join(getattr(self, "errors", [])[-40:]) or "(none)")
             self.say("        (kept in %s)" % ARTIFACTS)
         except Exception as e2:  # noqa: BLE001      (the browser itself may be what died)
             self.say("        (no screenshot: %s)" % str(e2)[:120])
@@ -571,7 +573,7 @@ pl.FEED_HOST_PAUSE = 0                                                          
             page.click = click_settled_
             if os.environ.get("JW_TEST_THROTTLE"):          # JW_TEST_THROTTLE=4 runs the page four times slower: how a busy CI machine behaves
                 ctx.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": float(os.environ["JW_TEST_THROTTLE"])})
-            errors = []
+            errors = []; rescue.errors = errors
             page.on("pageerror", lambda e: errors.append(str(e) + " @ " + str(getattr(e, "stack", ""))[:300]))
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Failed to load resource" not in m.text else None)
             dialogs = []
