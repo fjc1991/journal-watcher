@@ -2,12 +2,14 @@
 // You choose which sentences to check (sentences about your own study are not ticked), and whether to look in this folder or the whole library. Each claim comes back as
 // supported / partly / contradicted / not found in your papers, with the passages it rests on (click one: the paper opens at that page); when a claim names a paper
 // ("Singhal et al., 2026") it says whether that paper's own passages really say it. The model may only point at passages it was given; anything else is dropped on the server.
-// Saved as Papers/_folders/<id>.claims.json. Server: GET /api/folder/claims, POST /api/ai/claims[/estimate] (stream: status | progress | claims | done | error), POST /api/folder/claims (tick off).
+// Saved as Papers/_folders/<id>.claims.json. Server: GET /api/folder/claims, POST /api/ai/claims[/estimate] (a job, jobs.js: status | progress | claims | done | error; it goes on if you leave the tab), POST /api/folder/claims (tick off).
 import {$, $$, esc, ico, api, toast, notifyError, errBox, errInline, debounce, progress, aboutCost, exactCost, budgetOk} from "./state.js";
 import {frame, callout, wire as wireOut} from "./output.js";
+import * as Jobs from "./jobs.js";
 
 let ctx = null;
-const C = {fid: null, el: null, data: null, text: "", scope: "folder", split: [], sel: new Set(), est: null, busy: false};
+const KEY = fid => "claims:" + fid, RKEY = fid => "rv2:" + fid, here = fid => C.fid === fid && C.el && C.el.isConnected;
+const C = {fid: null, el: null, data: null, text: "", scope: "folder", split: [], sel: new Set(), est: null, get busy() { return Jobs.busy(KEY(C.fid)); }};
 const money = aboutCost;
 const VERDICT = {supported: ["Supported", "check"], partly: ["Partly supported", "info"], contradicted: ["Contradicted", "warn"], not_found: ["Not found in your papers", "search"], unchecked: ["Not checked", "info"]};
 
@@ -16,9 +18,11 @@ export async function mount(el, fid) {
   try { C.data = await api("/api/folder/claims?id=" + encodeURIComponent(fid)); }
   catch (e) { el.innerHTML = `<div class="card empty"><h2>The claim check isn’t available</h2>${esc(e.message)}</div>`; return; }
   const doc = C.data.doc;
-  C.text = doc ? doc.text || "" : ""; C.scope = doc && doc.scope === "library" ? "library" : "folder"; C.split = []; C.sel = new Set(); C.est = null; C.busy = false;
+  C.text = doc ? doc.text || "" : ""; C.scope = doc && doc.scope === "library" ? "library" : "folder"; C.split = []; C.sel = new Set(); C.est = null;
   el.innerHTML = shell(); wire();
-  drawOut(); drawRev(); recostRv();
+  drawOut(); drawRev(); recostRv(); rvBusy();
+  if (!C.busy) follow(fid, {adopt: true});                 // (jobs started before the page was loaded again)
+  if (!Jobs.busy(RKEY(fid))) followRev(fid, {adopt: true});
   if (C.text) await split(doc ? doc.claims.map(c => c.text) : null);
   else drawList();
 }
@@ -64,7 +68,8 @@ function drawGo() {
   const b = $("#cl-gob", C.el); if (!b) return; const n = C.sel.size, e = C.est || {};
   b.disabled = C.busy || !n;
   b.innerHTML = `${ico("claims", "sm")} ${C.data.doc ? "Check again" : "Check"} ${n} claim${n === 1 ? "" : "s"}${e.cost ? " · " + money(e.cost) : ""}`;
-  const st = $("#cl-st", C.el); if (st && !C.busy) st.textContent = !n ? "Tick at least one sentence." : e.unindexed ? `${e.unindexed} paper${e.unindexed === 1 ? " is" : "s are"} read for the first time (about ${Math.max(1, Math.round(e.seconds / 5) * 5)} s, free with the local model).` : "";
+  const st = $("#cl-st", C.el); if (st && C.busy && !st.querySelector(".jw-prog")) progress(st, Jobs.lastStatus(KEY(C.fid)) || {msg: "Checking the claims…"});
+  if (st && !C.busy) st.textContent = !n ? "Tick at least one sentence." : e.unindexed ? `${e.unindexed} paper${e.unindexed === 1 ? " is" : "s are"} read for the first time (about ${Math.max(1, Math.round(e.seconds / 5) * 5)} s, free with the local model).` : "";
 }
 
 // ---------------------------------------------------------------- the result
@@ -127,21 +132,20 @@ async function run(fresh) {
   const texts = fresh && C.data.doc && !C.sel.size ? C.data.doc.claims.map(c => c.text) : C.split.filter(c => C.sel.has(c.n)).map(c => c.text);
   if (!texts.length) return toast("Tick at least one sentence.");
   if (!(await budgetOk((C.est || {}).cost))) return;
-  C.busy = true; drawGo(); const st = () => $("#cl-st", C.el);
+  return follow(C.fid, {url: "/api/ai/claims", body: {id: C.fid, scope: C.scope, text: C.text, texts, fresh}});
+}
+async function follow(fid, what) {          // a claim check to its end, wherever you are by then: shown if its folder's tab is open
+  const st = () => here(fid) && $("#cl-st", C.el); let done = null, doc = null;
+  const onMsg = m => { if (m.type === "status" && st()) progress(st(), m); else if (m.type === "claims") doc = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error); };
+  const shown = () => { if (here(fid) && C.data) drawGo(); };
+  const p = what.adopt ? Jobs.adopt(KEY(fid), j => j.kind === "claims" && j.scope.folder === fid, onMsg, shown) : Jobs.track(KEY(fid), what, onMsg, shown);
   try {
-    const r = await fetch("/api/ai/claims", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: C.fid, scope: C.scope, text: C.text, texts, fresh})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", done = null;
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "status" && st()) progress(st(), m); else if (m.type === "claims") C.data.doc = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
-    C.busy = false; drawOut(); drawGo(); if (done) toast("Claims checked" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    if (await p === null) return;
+    if (done) toast("Claims checked" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    if (!here(fid)) return;
+    if (doc) C.data.doc = doc; drawOut(); drawGo();
     $("#cl-out", C.el).scrollIntoView({behavior: "smooth", block: "start"});
-  } catch (e) { C.busy = false; drawGo(); if (st()) st().innerHTML = errInline(e); if (!/Cancelled/.test(e.message)) notifyError(e); }
+  } catch (e) { if (here(fid)) { drawGo(); if (st()) st().innerHTML = errInline(e); } if (!/Cancelled/.test(e.message)) notifyError(e); }
 }
 
 
@@ -168,22 +172,26 @@ function drawRev() {
       doc.questions.length ? {id: "q", title: "Questions the reviewer would ask", icon: "ask", count: doc.questions.length, body: `<ul class="rv2-q">${doc.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>`} : null]}) + `</div>`;
 }
 async function review(fresh) {
-  if (C.busy) return; if (C.text.trim().split(/\s+/).length < 25) return toast("Write or paste at least a few sentences first.");
-  C.busy = true; const st = () => $("#cl-rvst", C.el), btn = $("#cl-rvb", C.el); if (btn) btn.disabled = true;
+  if (Jobs.busy(RKEY(C.fid))) return; if (C.text.trim().split(/\s+/).length < 25) return toast("Write or paste at least a few sentences first.");
+  return followRev(C.fid, {url: "/api/ai/review", body: {id: C.fid, text: C.text, fresh}});
+}
+function rvBusy() {             // the Reviewer 2 button while one runs for this folder (also after the tab was opened again)
+  const on = Jobs.busy(RKEY(C.fid)), btn = $("#cl-rvb", C.el), st = $("#cl-rvst", C.el); if (btn) btn.disabled = on;
+  if (on && st) progress(st, Jobs.lastStatus(RKEY(C.fid)) || {msg: "Reviewer 2 is reading…"});
+}
+async function followRev(fid, what) {
+  const st = () => here(fid) && $("#cl-rvst", C.el); let done = null, doc = null;
+  const onMsg = m => { if (m.type === "status" && st()) progress(st(), m); else if (m.type === "review") doc = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error); };
+  const shown = () => { if (here(fid)) rvBusy(); };
+  const p = what.adopt ? Jobs.adopt(RKEY(fid), j => j.kind === "review" && j.scope.folder === fid, onMsg, shown) : Jobs.track(RKEY(fid), what, onMsg, shown);
+  const idle = () => { const btn = here(fid) && $("#cl-rvb", C.el); if (btn) btn.disabled = false; };
   try {
-    const r = await fetch("/api/ai/review", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: C.fid, text: C.text, fresh})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "", done = null;
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (m.type === "status" && st()) progress(st(), m); else if (m.type === "review") C.data.review = m.doc; else if (m.type === "done") done = m; else if (m.type === "error") throw new Error(m.error);
-      }
-    }
-    C.busy = false; if (btn) btn.disabled = false; if (st()) st().textContent = ""; drawRev(); if (done) toast("Reviewer 2 has read it" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    if (await p === null) return;
+    if (done) toast("Reviewer 2 has read it" + (done.cost != null ? " · " + exactCost(done.cost) : "") + ".");
+    if (!here(fid)) return;
+    idle(); if (st()) st().textContent = ""; if (doc) C.data.review = doc; drawRev();
     $("#cl-rev", C.el).scrollIntoView({behavior: "smooth", block: "start"});
-  } catch (e) { C.busy = false; if (btn) btn.disabled = false; if (st()) st().innerHTML = errInline(e); if (!/Cancelled/.test(e.message)) notifyError(e); }
+  } catch (e) { idle(); if (st()) st().innerHTML = errInline(e); if (!/Cancelled/.test(e.message)) notifyError(e); }
 }
 document.addEventListener("click", e => { const c = e.target.closest("[data-rvcite]"); if (!c || !C.data || !C.data.review || !c.closest("#cl-rev")) return; const doc = C.data.review, id = c.dataset.rvcite, p = doc.papers[id.split("-")[0]], n = doc.notes[id], row = p && ctx.getLib().find(r => r.file === p.file); if (row) ctx.readPaper(row, n && n.page ? {goto: {page: n.page, quote: n.quote || ""}} : {tab: "card"}); });
 

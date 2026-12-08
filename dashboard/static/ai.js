@@ -1,6 +1,7 @@
 // "Ask" tab: a saved conversation about the open paper. Answers come from numbered passages and cite them; each citation number jumps to
 // the passage. Follow-ups remember the conversation; ⟳ asks again; ⇄ asks a second model the same question side by side; 💡 suggests what
-// to ask next. The server (POST /api/ai/ask) streams newline-delimited JSON:
+// to ask next. Each question is a job (jobs.js: POST /api/ai/ask, its messages on the event stream), so another can be asked while one is answered, and an
+// answer goes on when another paper is opened; the server writes it into the saved conversation when it is finished ("save"). Its messages:
 //   {type:"status", msg} {type:"passages", passages:[{n,page,quote}]} {type:"text", delta} {type:"done", model, provider, cost, cached, invalid} {type:"error", error}
 // A line under the box says what the next question costs before it is asked (GET /api/doc/ask/estimate; nothing is sent for it).
 import {notifyError, S, $, esc, toast, on, debounce, api, aboutCost} from "./state.js";
@@ -9,8 +10,10 @@ import * as C from "./canvas.js";
 import {wireCites} from "./cite.js";
 import {wire as wireOut} from "./output.js";
 import {turnHtml as askTurn, actionButtons, compareButtons} from "./askview.js";
+import * as Jobs from "./jobs.js";
 
-let panel, log, input, busy = false, ctxText = "", CFG = null;
+let panel, log, input, ctxText = "", CFG = null;
+const live = new Map();    // job id -> {file, t, replace}: answers being written, for any paper (one whose paper is opened again is shown in its conversation)
 let EST = null, estFor = "", estSeq = 0;      // what the next question costs in each mode, the paper it is for ("": not asked for yet), and a count so that a late answer never replaces a newer one
 let turns = [];            // [{q, text, passages, model, cost, cached, invalid, done, error, alt?, follow?, chap?, pages?}]
 let chapters = [], chap = -1;          // a book's chapters, and the one the questions are limited to (-1: the whole book)
@@ -18,7 +21,7 @@ const curPages = () => chap >= 0 && chapters[chap] ? {from: chapters[chap].start
 const STARTERS = ["What is the main contribution of this paper?", "What theory, method and sample does it use?",
   "List the hypotheses or propositions and whether they were supported.", "What are the limitations and the suggested future research?"];
 const saveChat = debounce(() => fetch("/api/doc/chat", {method: "POST", headers: {"Content-Type": "application/json"}, keepalive: true,
-  body: JSON.stringify({file: S.file, turns: turns.filter(t => t.done || t.text).map(({q, text, passages, model, cost, cached, invalid, cut_off, follow, alt, pages}) => ({q, text, passages, model, cost, cached, invalid, cut_off, follow, alt, pages, done: true}))})}).catch(() => {}), 600);
+  body: JSON.stringify({file: S.file, turns: turns.map(t => t.writing ? t.prev : t).filter(t => t && (t.done || t.text)).map(({q, text, passages, model, cost, cached, invalid, cut_off, follow, alt, pages, job}) => ({q, text, passages, model, cost, cached, invalid, cut_off, follow, alt, pages, job, done: true}))})}).catch(() => {}), 600);
 
 export function mount(el) {
   panel = el; S.fn.askAbout = askAbout;
@@ -40,7 +43,7 @@ export function mount(el) {
   input.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } });
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(140, input.scrollHeight) + "px"; });
   wireCites(el, b => { const t = turns[+b.closest(".ask-turn")?.dataset.i]; return t && (b.closest(".ask-alt") && t.alt ? t.alt.passages : t.passages); });
-  on("paper:opened", async () => { EST = null; estFor = ""; estSeq++; drawEst(); loadBook(); turns = []; ctxText = ""; draw(); status(); try { turns = (await api("/api/doc/chat?file=" + encodeURIComponent(S.file))).turns || []; draw(); } catch (e) { /* no saved chat */ } if (estFor && turns.length) loadEst(); });      // (a saved conversation goes along with the next question)
+  on("paper:opened", async () => { EST = null; estFor = ""; estSeq++; drawEst(); loadBook(); turns = []; ctxText = ""; draw(); status(); const f = S.file; try { turns = (await api("/api/doc/chat?file=" + encodeURIComponent(f))).turns || []; draw(); } catch (e) { /* no saved chat */ } if (S.file === f) attachLive(f); if (estFor && turns.length) loadEst(); });      // (a saved conversation goes along with the next question)
   on("tab:show", k => { if (k === "ask" && estFor !== S.file && !S.tabRestored) loadEst(); });      // only once the reader chooses this tab: opening a paper works nothing out, also not when the tab is put back as it was last time
   for (const ev of ["pointerdown", "focusin"]) el.addEventListener(ev, () => { if (S.file && estFor !== S.file) loadEst(); });      // (the tab was only put back: the cursor in the box, or anything else done here, asks for the figure)
   on("reader:closed", () => { turns = []; EST = null; estFor = ""; estSeq++; });
@@ -86,42 +89,71 @@ function turnHtml(t, i) {
 
 // ---------------------------------------------------------------- asking
 const histBefore = i => turns.slice(0, i).filter(x => x.done && !x.error && x.text).slice(-4).map(x => ({q: x.q, a: x.text}));
+const backendErr = e => new Error(e.status === 404 || e.status === 501 ? "The AI backend isn’t installed on this server yet." : e.message);
 async function run(q, extra, onMsg) {
-  const r = await fetch("/api/ai/ask", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({file: S.file, question: q, mode: $("#ask-mode", panel).value, history: extra.history, override: extra.override, fresh: extra.fresh, pages: extra.pages ? {from: extra.pages.from, to: extra.pages.to} : undefined})});
-  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(r.status === 404 || r.status === 501 ? "The AI backend isn’t installed on this server yet." : (j.error || r.statusText)); }
-  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-  for (;;) {
-    const {value, done} = await rd.read(); if (done) break;
-    buf += dec.decode(value, {stream: true}); let i;
-    while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) onMsg(JSON.parse(line)); }
-  }
+  try { return await Jobs.run("/api/ai/ask", body(q, extra), onMsg); } catch (e) { throw e.status ? backendErr(e) : e; }
 }
+const body = (q, extra) => ({file: extra.file || S.file, question: q, mode: $("#ask-mode", panel).value, history: extra.history, override: extra.override, fresh: extra.fresh,
+  pages: extra.pages ? {from: extra.pages.from, to: extra.pages.to} : undefined, save: extra.save});
 function apply(t, m) {
   if (m.type === "status") t.status = m.msg; else if (m.type === "passages") t.passages = m.passages;
   else if (m.type === "text") t.text += m.delta; else if (m.type === "error") t.error = m.error;
   else if (m.type === "done") Object.assign(t, {done: true, model: (m.provider ? m.provider + " · " : "") + (m.model || ""), cost: m.cost, cached: m.cached, invalid: m.invalid, cut_off: m.cut_off || undefined});      // cut_off: it stopped at the model’s length limit (said with the answer, and remembered with the conversation)
 }
 const redraw = i => { const el = log.querySelector(`.ask-turn[data-i="${i}"]`); if (el) { el.outerHTML = turnHtml(turns[i], i); log.scrollTop = log.scrollHeight; } };
+const redrawT = t => { const i = turns.indexOf(t); if (i >= 0) redraw(i); };
 
 export async function ask(q, opts = {}) {
-  if (busy) return toast("Still answering the last question.");
-  busy = true; const full = ctxText ? `${q}\n\nPassage from the paper: “${ctxText}”` : q; ctxText = "";
+  const file = S.file, full = ctxText ? `${q}\n\nPassage from the paper: “${ctxText}”` : q; ctxText = "";
   const prev = opts.replace != null ? turns[opts.replace] : null, pages = prev ? prev.pages : curPages();         // asking again keeps the chapter the first answer was limited to
-  const t = {q, text: "", passages: [], status: "Reading the paper…", done: false, pages};
+  if (prev && prev.job && live.has(prev.job)) return toast("That answer is still being written.");
+  const t = {q, text: "", passages: [], status: "Reading the paper…", done: false, pages, writing: true, prev};      // writing: saved as prev (the answer it replaces, or nothing) until it is finished
   let i = opts.replace;
   if (i == null) { turns.push(t); i = turns.length - 1; } else turns[i] = t;
   draw();
-  try { await run(full, {fresh: opts.fresh, history: histBefore(i), pages}, m => { apply(t, m); redraw(i); }); if (!t.error && !t.text) t.error = "The model returned no answer."; }
+  let id;
+  try { id = await Jobs.start("/api/ai/ask", body(full, {file, fresh: opts.fresh, history: histBefore(i), pages, save: {q, pages, ...(prev ? {replace: prev.job || null, at: i} : {})}})); }
+  catch (e) { t.error = backendErr(e).message; t.writing = false; if (S.file === file) { redrawT(t); status(); } return; }
+  t.job = id; live.set(id, {file, t, replace: prev ? prev.job || null : null});
+  return followTurn(id, file, t);
+}
+async function followTurn(id, file, t) {     // an answer to its end, wherever you are by then (the server saves it with its paper's conversation)
+  try { await Jobs.follow(id, m => { apply(t, m); if (S.file === file) redrawT(t); }); if (!t.error && !t.text) t.error = "The model returned no answer."; }
   catch (e) { t.error = e.message; }
-  t.done = !t.error; busy = false; redraw(i); status(); if (t.done) saveChat();
+  live.delete(id); t.done = !t.error; t.writing = false;
+  if (S.file !== file || !turns.includes(t)) return;
+  redrawT(t); status(); if (t.done) saveChat();
   if (estFor) loadEst();           // (the conversation is longer now, and it goes along with the next question)
 }
+async function attachLive(file) {        // the answers still being written for this paper: those this page asked for, and those asked before it was loaded again
+  let changed = false;
+  for (const [id, x] of live) {
+    if (x.file !== file || turns.some(t => t.job === id)) continue;
+    const k = x.replace ? turns.findIndex(t => t.job === x.replace) : -1;
+    if (k >= 0) turns[k] = x.t; else turns.push(x.t); changed = true;
+  }
+  if (changed) draw();
+  const js = await Jobs.find(j => j.kind === "ask" && j.scope.file === file && !j.ended);
+  for (const j of js) {
+    if (S.file !== file || live.has(j.id) || Jobs.isFollowed(j.id)) continue;
+    const req = await Jobs.request(j.id) || {}, sv = req.save || {};
+    if (S.file !== file || live.has(j.id)) continue;
+    const k = sv.replace ? turns.findIndex(x => x.job === sv.replace) : -1;
+    let t = turns.find(x => x.job === j.id);              // (saved already: the server writes it at its last piece, a moment before the job ends) followed from its start again
+    if (t) Object.assign(t, {text: "", passages: [], status: "Reading the paper…", done: false, error: undefined, writing: true, prev: {...t}});
+    else {
+      t = {q: sv.q || req.question || "", text: "", passages: [], status: "Reading the paper…", done: false, pages: sv.pages || null, job: j.id, writing: true, prev: k >= 0 ? turns[k] : null};
+      if (k >= 0) turns[k] = t; else turns.push(t);
+    }
+    live.set(j.id, {file, t, replace: sv.replace || null}); draw(); followTurn(j.id, file, t);
+  }
+}
 async function compare(i, over) {
-  const t = turns[i]; if (busy || !t) return; busy = true;
+  const t = turns[i], file = S.file; if (!t || (t.alt && !t.alt.done && !t.alt.error)) return;
   t.alt = {text: "", passages: t.passages, status: "Asking " + over.model + "…", done: false, want: over.provider + " · " + over.model}; redraw(i);
-  try { await run(t.q, {override: over, history: histBefore(i), pages: t.pages}, m => { apply(t.alt, m); redraw(i); }); if (!t.alt.error && !t.alt.text) t.alt.error = "No answer."; } catch (e) { t.alt.error = e.message; }
-  t.alt.done = !t.alt.error; busy = false; redraw(i); status(); saveChat();
+  const alt = t.alt;
+  try { await run(t.q, {file, override: over, history: histBefore(i), pages: t.pages}, m => { apply(alt, m); if (S.file === file) redrawT(t); }); if (!alt.error && !alt.text) alt.error = "No answer."; } catch (e) { alt.error = e.message; }
+  alt.done = !alt.error; if (S.file !== file || !turns.includes(t)) return; redrawT(t); status(); saveChat();
 }
 async function turnAction(i, a) {
   const t = turns[i]; if (!t) return;

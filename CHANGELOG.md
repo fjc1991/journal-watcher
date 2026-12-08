@@ -2,6 +2,14 @@
 
 Release notes: `.github/workflows/release.yml` reads the bullets under the heading of the version being released (`## 1.2.0`) and shows them in the app's "Update available" dialog.
 
+## 1.4.8
+
+- **Make all the missing cards with one button.** Wherever a folder tab used to say "make cards in the Evidence tab" (Matrix, Synthesis, Related work, Workspace, Ideas Lab and Evidence), there is now a "Make N cards" button with what it may cost. One press makes a card for every paper of the folder that has none, three at a time, and the tab you are on is drawn again with them when they are done.
+- **AI jobs work like downloads.** Starting an AI job no longer makes you wait for the one before it: cards, summaries, questions, explanations, the matrix, synthesis, drafts, claim checks, flashcards and the Ideas Lab all run side by side, and you can ask a paper a second question while the first answer is still being written. Leaving a page no longer stops its job: the AI tray lists it with its progress and a Cancel button, and the page shows it again, still going or finished, when you come back. (Jobs of the Ideas Lab on the same folder still take turns, because they all change the same board.)
+- **Jobs that had not finished when the app quit start again by themselves** a few seconds after the next start, marked "resumed" in the tray. What they had already been given is not paid for again. Explanations of a selected passage and reference lists are not started again.
+- **Answers are kept even if you leave.** An answer to a question about a paper, a folder or the library is saved with its conversation when it is finished, whether or not the page is still open.
+- **Closing the Explain or Listen box no longer cancels the answer.** It goes on in the background and is kept, so opening it again shows it at no cost. To stop it, use Cancel in the AI tray.
+
 ## 1.4.7
 
 - **A section heading is no longer taken for the title.** Some templates set the first heading ("1 Introduction", "Abstract") larger than the title, so a paper came in titled "Introduction" with no authors. Where the title read from a PDF is, or ends in, such a heading, the page is now read again without it. The authors' names set in the title's own type under it, below a line such as "Completed Research Paper", are read as the authors. Every other PDF is read as before. A heading word that is part of the title stays: "… Intrinsic Motivation", "Introduction to the Special Issue …", or an editorial called "Introduction".

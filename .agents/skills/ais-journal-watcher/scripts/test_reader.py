@@ -4708,6 +4708,225 @@ print("OK")
         assert ai.cache_clear() == 2 and ai.cache_stats()["entries"] == 0
     check("identical requests are answered from the cache at no cost; regenerate bypasses it", t_cache)
 
+    def t_jobs_log_store():
+        """AI jobs as downloads: every message of a job is kept in order and ends with "_end" (a page that comes back reads what it missed); a job that can
+        be asked for again is written to the store until it ends or is cancelled, and taken out of it (once) to be started again at the next start; a job
+        started again takes answers saved since its first start from the cache even where it asked for new ones, and pays only for the rest."""
+        import time as _t, activity as act_
+        keep_store, keep_emit = act_.STORE, act_._emit
+        sent = []
+        act_.STORE = os.path.join(TMP, "ai_jobs.json"); act_.set_emitter(lambda ev, d: sent.append((ev, d)))
+        try:
+            assert act_.resumable() == [], "no store yet: nothing to resume"
+            j = act_.start("card", "Card · A", scope={"file": "a.pdf"}, req={"path": "/api/ai/card", "body": {"file": "a.pdf"}})
+            act_.bind(None)
+            st = json.load(open(act_.STORE)); assert list(st) == [j.id] and st[j.id]["path"] == "/api/ai/card" and st[j.id]["body"] == {"file": "a.pdf"} and st[j.id]["kind"] == "card", st
+            for m in ({"type": "status", "msg": "Reading"}, {"type": "text", "delta": "x"}, {"type": "done"}):
+                j.observe(m); j.record(m)
+            assert [s for s, _ in j.since(-1)] == [0, 1, 2] and [m["type"] for _, m in j.since(0)] == ["text", "done"] and j.since(5) == []
+            jm = [d for ev, d in sent if ev == "jobmsg"]; assert [(d["id"], d["seq"]) for d in jm] == [(j.id, 0), (j.id, 1), (j.id, 2)] and jm[1]["m"] == {"type": "text", "delta": "x"}, jm
+            j.finish()
+            assert j.log[-1] == {"type": "_end", "status": "done"} and j.to_dict()["seq"] == 4 and json.load(open(act_.STORE)) == {}, "ended: forgotten"
+            assert act_.get(j.id) is j and not j.to_dict()["claimed"] and act_.claim(j.id) and j.to_dict()["claimed"] and not act_.claim("nope")
+            # a job without a request (the indexer, a book's summary pass) is not stored and has no "_end" (nobody follows it by its messages)
+            k = act_.start("index", "Index"); act_.bind(None); k.finish(); assert "_end" not in [m.get("type") for m in k.log] and json.load(open(act_.STORE)) == {}
+            # a job whose body is not kept (explain, refs: body None) is followed but not stored
+            e = act_.start("explain", "Explain", req={"path": "/api/ai/explain", "body": None}); act_.bind(None); assert json.load(open(act_.STORE)) == {}; e.finish()
+            # cancelled: forgotten at once, even if the work has not stopped yet (the app may quit before it does)
+            c = act_.start("matrix", "Matrix", req={"path": "/api/ai/matrix", "body": {"folder": "f"}}); act_.bind(None)
+            assert c.id in json.load(open(act_.STORE)) and act_.cancel(c.id) and json.load(open(act_.STORE)) == {}; c.finish()
+            # quit while two ran: both are given back oldest first, once (the store is emptied), with the time each first started
+            a = act_.start("synthesis", "S", req={"path": "/api/ai/synthesis", "body": {"folder": "f"}}); act_.bind(None); _t.sleep(0.01)
+            b = act_.start("card", "C", req={"path": "/api/ai/card", "body": {"file": "b.pdf"}}); act_.bind(None)
+            st = json.load(open(act_.STORE)); st["junk"] = {"path": 3}; json.dump(st, open(act_.STORE, "w"))
+            r = act_.resumable(); assert [x["kind"] for x in r] == ["synthesis", "card"] and r[0]["started"] == a.started and r[1]["body"] == {"file": "b.pdf"}, r
+            assert act_.resumable() == [] and json.load(open(act_.STORE)) == {}, "taken out once"
+            a.finish(); b.finish()
+            # started again: it is marked resumed and stored under its first start time (if it does not end this time either, it is started again from there)
+            t0 = _t.time() - 100
+            r2 = act_.start("card", "C", req={"path": "/api/ai/card", "body": {"file": "b.pdf"}}, resumed=t0); act_.bind(None)
+            assert r2.resumed and r2.fresh_since == t0 and r2.to_dict()["resumed"] and json.load(open(act_.STORE))[r2.id]["started"] == t0; r2.finish()
+            open(act_.STORE, "w").write("{not json"); assert act_.resumable() == [], "a damaged store is an empty one"
+            # the cache rule: a job started again that asks for a new answer takes one saved since its first start (paid for in the first run), not an older one
+            ai.cache_clear(); n0 = len(SEEN)
+            msgs = [{"role": "user", "content": "resume me"}]
+            ai.chat("explain", msgs, system="s", cache=True); assert len(SEEN) == n0 + 1
+            ai.chat("explain", msgs, system="s", cache=True, fresh=True); assert len(SEEN) == n0 + 2, "regenerate asks again"
+            r3 = act_.start("card", "C", req={"path": "/x", "body": {}}, resumed=_t.time() - 60)       # first started a minute ago: the answer just saved counts
+            try:
+                res = ai.chat("explain", msgs, system="s", cache=True, fresh=True); assert len(SEEN) == n0 + 2 and res.cached and res.cost == 0.0, "paid twice"
+            finally:
+                r3.finish()
+            r4 = act_.start("card", "C", req={"path": "/x", "body": {}}, resumed=_t.time() + 5)       # (an answer saved before the first start is not the one it asked again for)
+            try:
+                res = ai.chat("explain", msgs, system="s", cache=True, fresh=True); assert len(SEEN) == n0 + 3 and not res.cached
+            finally:
+                r4.finish()
+            act_.bind(None)
+            res = ai.chat("explain", msgs, system="s", cache=True, fresh=True); assert len(SEEN) == n0 + 4 and not res.cached, "outside a resumed job, regenerate still asks again"
+            assert ai._written_since({"ts": "2026-01-01T00:00:00+00:00"}, 0) and not ai._written_since({"ts": "2026-01-01T00:00:00+00:00"}, 2e9) and not ai._written_since({}, 0)
+        finally:
+            act_.STORE = keep_store; act_.set_emitter(keep_emit); act_.bind(None); ai.cache_clear()
+    check("AI jobs: every message kept in order and ended with _end; a repeatable job is stored until it ends or is cancelled and given back once at the next start; "
+          "started again, it takes answers saved since its first start instead of paying again", t_jobs_log_store)
+
+    def t_jobs_server():
+        """AI jobs on a real server (no AI is called: a test route gives the server a job's messages). Asked for with X-JW-Detach the answer is only the job's
+        id, given at once while the work runs on; the messages can be read again from any point; the old way (the answer streamed in the request) still works;
+        leaving the page (the connection closed) does not stop the job, Cancel in the tray does; an error inside the work ends the job with a message; a finished
+        chat answer is written into the saved conversation by the server (once, whether or not the page also saves it); a job left unfinished at a quit is
+        asked for again at the next start; "Make N cards" learns how many cards a folder lacks."""
+        import subprocess
+        home, loc = tempfile.mkdtemp(prefix="jw-home-"), tempfile.mkdtemp(prefix="jw-local-")
+        child = r'''
+import importlib.util, json, os, socket, sys, threading, time, urllib.request, urllib.error, urllib.parse
+from http.server import ThreadingHTTPServer
+sys.path.insert(0, %r)
+import paths; paths.seed_home()
+import download as dl, folders as fo, papercard as pc, activity
+spec = importlib.util.spec_from_file_location("jw_server", os.path.join(paths.DASHBOARD, "server.py")); sv = importlib.util.module_from_spec(spec); spec.loader.exec_module(sv)
+activity.STORE = os.path.join(paths.LOCAL, "ai_jobs.json")
+GATES = {}
+RAN = []
+class H(sv.Handler):
+    def post(self):                      # (behind the server's own guards: do_POST checks the host and origin first)
+        if self.path != "/api/test/job":
+            return super().post()
+        b = self.body(); RAN.append(b)
+        g = GATES.setdefault(b.get("gate") or "", threading.Event())
+        if not b.get("gate"):
+            g.set()
+        def gen():
+            yield {"type": "status", "msg": "starting"}
+            for i in range(b.get("n", 3)):
+                g.wait(20)
+                if b.get("boom") and i == 1:
+                    raise RuntimeError("the test broke it")
+                yield {"type": "text", "delta": "p%%d" %% i}
+                time.sleep(b.get("slow") or 0)
+            yield {"type": "done", "made": b.get("n", 3)}
+        return self.stream_ndjson(gen(), self.job_of(b.get("kind") or "card", "Test job", file="t.pdf"))
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]; base = "http://127.0.0.1:%%d" %% port
+def call(path, body=None, headers=None):
+    req = urllib.request.Request(base + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+J = lambda r: (r[0], json.loads(r[1] or b"{}"))
+DET = {"X-JW-Detach": "1"}
+def ended(jid, t=20):
+    t0 = time.time()
+    while time.time() - t0 < t:
+        j = activity.get(jid)
+        if j and j.ended:
+            return j
+        time.sleep(0.02)
+    raise AssertionError("the job did not end: %%s" %% (activity.get(jid) and activity.get(jid).to_dict()))
+store = lambda: json.load(open(activity.STORE)) if os.path.exists(activity.STORE) else {}
+# detached: the id at once, while the work waits; it is in the store with its request until it ends
+t0 = time.time(); c, d = J(call("/api/test/job", {"gate": "a", "n": 3}, DET))
+assert c == 200 and set(d) == {"job"} and time.time() - t0 < 5, (c, d)
+jid = d["job"]; j = activity.get(jid)
+assert j.status == "running" and store()[jid]["path"] == "/api/test/job" and store()[jid]["body"] == {"gate": "a", "n": 3}, store()
+c, d = J(call("/api/activity/job?id=" + jid + "&after=-1"))
+assert c == 200 and [x["m"]["type"] for x in d["msgs"]] == ["status"] and d["req"] == {"gate": "a", "n": 3} and d["job"]["status"] == "running", d
+# two jobs at once: neither waits for the other
+c, d2 = J(call("/api/test/job", {"n": 1}, DET)); j2 = ended(d2["job"])
+assert j2.status == "done" and not j.ended, "the second job waited for the first"
+GATES["a"].set(); ended(jid)
+c, d = J(call("/api/activity/job?id=" + jid + "&after=-1"))
+assert [x["seq"] for x in d["msgs"]] == list(range(6)) and [x["m"]["type"] for x in d["msgs"]] == ["status", "text", "text", "text", "done", "_end"] and d["msgs"][-1]["m"]["status"] == "done", d
+c, d = J(call("/api/activity/job?id=" + jid + "&after=3"))
+assert [x["seq"] for x in d["msgs"]] == [4, 5], d
+assert store() == {}, "ended: not started again at the next start"
+assert J(call("/api/activity/job?id=nope&after=-1"))[0] == 404
+c, d = J(call("/api/activity/claim", {"id": jid})); assert d["ok"] and activity.get(jid).claimed
+assert next(x for x in J(call("/api/activity"))[1]["jobs"] if x["id"] == jid)["claimed"] is True
+# the old way: the messages in the answer, in order, without the "_end" mark
+c, raw = call("/api/test/job", {"n": 2})
+lines = [json.loads(l) for l in raw.decode().splitlines() if l.strip()]
+assert c == 200 and [m["type"] for m in lines] == ["status", "text", "text", "done"] and lines[2]["delta"] == "p1", lines
+# leaving the page: the connection is closed while the job waits; the job goes on to its end
+s = socket.create_connection(("127.0.0.1", port)); body = json.dumps({"gate": "b", "n": 8, "slow": 0.15}).encode()
+s.sendall(b"POST /api/test/job HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %%d\r\n\r\n" %% len(body) + body)
+got = b""
+while b'"status"' not in got:
+    got += s.recv(4096)
+s.close(); time.sleep(0.3)
+jb = next(activity.get(x["id"]) for x in activity.snapshot() if not x["ended"] and x["label"] == "Test job")
+GATES["b"].set(); ended(jb.id)
+assert jb.status == "done" and [m.get("delta") for m in jb.log if m["type"] == "text"] == ["p%%d" %% i for i in range(8)], jb.log
+# Cancel in the tray: the job stops between two messages, says so, and is not started again at the next start
+c, d = J(call("/api/test/job", {"gate": "c", "n": 3}, DET)); cid = d["job"]
+assert cid in store() and J(call("/api/activity/cancel", {"id": cid}))[1]["ok"] and cid not in store()
+GATES["c"].set(); jc = ended(cid)
+assert jc.status == "cancelled" and {"type": "error", "error": "Cancelled."} in jc.log and jc.log[-1] == {"type": "_end", "status": "cancelled"}, jc.log
+# an error inside the work: a message the page shows, and the job ends
+c, d = J(call("/api/test/job", {"n": 3, "boom": True}, DET)); je = ended(d["job"])
+errs = [m for m in je.log if m["type"] == "error"]
+assert len(errs) == 1 and "the test broke it" in errs[0]["error"] and je.log[-1]["type"] == "_end" and je.status == "error", je.log
+# an explanation (a selection on a page) is followed like any job but not kept to be started again
+c, d = J(call("/api/test/job", {"gate": "d", "n": 1, "kind": "explain"}, DET)); assert d["job"] not in store(); GATES["d"].set(); ended(d["job"])
+# a finished chat answer goes into the saved conversation: added once; a Regenerate replaces its turn (by the job that answered it, else by its place)
+conv = {"turns": [{"q": "old", "text": "x", "job": "j-old", "alt": [{"text": "y"}], "follow": ["f"]}]}
+def ask(text, base, **k):
+    def gen():
+        yield {"type": "passages", "passages": [{"n": 1}]}
+        for w in text:
+            yield {"type": "text", "delta": w}
+        yield {"type": "done", "model": "m1", "provider": "fake", "cost": 0.01}
+    jj = activity.start("ask", "Ask"); 
+    try:
+        out = list(sv.saving_turn(gen(), dict(base), lambda: json.loads(json.dumps(conv)), lambda t: conv.__setitem__("turns", t), **k))
+    finally:
+        jj.finish(); activity.bind(None)
+    return jj.id, out
+jA, out = ask(["The ", "answer."], {"q": "why?", "pages": [3]}, model_with_provider=True)
+t = conv["turns"][-1]
+assert len(conv["turns"]) == 2 and t["q"] == "why?" and t["text"] == "The answer." and t["job"] == jA and t["model"] == "fake · m1" and t["passages"] == [{"n": 1}] and t["pages"] == [3] and t["done"], t
+assert [m["type"] for m in out] == ["passages", "text", "text", "done"], "the page still gets every message"
+jB, _ = ask(["Again."], {"q": "old", "replace": "j-old"})
+assert len(conv["turns"]) == 2 and conv["turns"][0]["text"] == "Again." and conv["turns"][0]["job"] == jB and "alt" not in conv["turns"][0] and "follow" not in conv["turns"][0], conv
+jC, _ = ask(["By place."], {"q": "why?", "at": 1, "replace": "no-such-job"})
+assert len(conv["turns"]) == 2 and conv["turns"][1]["text"] == "By place." and conv["turns"][1]["job"] == jC, conv
+ask([""], {"q": "empty"}); assert len(conv["turns"]) == 2, "an empty answer is not saved"
+# a job left unfinished at a quit is asked for again at the next start, marked resumed, with the time it first started
+first = time.time() - 50
+json.dump({"old1": {"kind": "card", "label": "Test job", "path": "/api/test/job", "body": {"n": 1, "tag": "resumed"}, "started": first},
+           "old2": {"kind": "card", "label": "gone", "path": "/api/no/such/route", "body": {}, "started": first + 1}}, open(activity.STORE, "w"))
+n_ran = len(RAN); sv.resume_jobs(port, delay=0)
+t0 = time.time()
+while not any(x["resumed"] for x in activity.snapshot()) and time.time() - t0 < 20:
+    time.sleep(0.05)
+jr = next(activity.get(x["id"]) for x in activity.snapshot() if x["resumed"])
+ended(jr.id)
+assert jr.resumed and abs(jr.fresh_since - first) < 1e-6 and jr.status == "done" and store() == {}, (jr.to_dict(), store())
+# "Make N cards": how many cards a folder lacks
+P = []
+for i in range(3):
+    p = {"title": "Card paper %%d" %% i, "doi": "10.77/c%%d" %% i, "journal": "MIS Quarterly", "abbr": "MISQ", "authors": ["Ann Lee"], "pub_date": "2024-02"}
+    path = dl.out_path(p); open(path, "wb").write(b"%%PDF-1.4 " + str(i).encode()); dl.save_index(p, os.path.relpath(path, paths.ROOT), "ok"); P.append((p, path))
+json.dump({"summary": "x"}, open(pc.card_path(P[0][1]), "w"))
+fid = fo.create("Cards")["id"]; fo.add(fid, [dl.index_key(p) for p, _ in P])
+c, d = J(call("/api/folder/cards/missing?id=" + fid))
+assert c == 200 and d["cards"] == {"have": 1, "missing": 2, "total": 3} and "cards" in d["estimate"], (c, d)
+assert J(call("/api/folder/cards/missing?id=nope"))[0] == 404
+srv.shutdown()
+print("OK")
+''' % HERE
+        try:
+            env = {k: v for k, v in os.environ.items() if k not in ("JW_HOME", "JW_LOCAL")}
+            r = subprocess.run([sys.executable, "-c", child], env=dict(env, JW_HOME=home, JW_LOCAL=loc, JW_NO_KEYCHAIN="1"), capture_output=True, text=True, timeout=180)
+            assert r.returncode == 0 and r.stdout.strip().endswith("OK"), (r.stdout + r.stderr)[-2500:]
+        finally:
+            shutil.rmtree(home, ignore_errors=True); shutil.rmtree(loc, ignore_errors=True)
+    check("AI jobs on the server: the id at once and the work on its own thread (two at a time), its messages read again from any point, the old streamed answer, "
+          "leaving the page does not stop it and Cancel does, an error ends it, a finished chat answer is saved once by the server, an unfinished job is started "
+          "again at the next start, and a folder's missing cards are counted", t_jobs_server)
+
     def t_override_log():
         ai.chat("ask", [{"role": "user", "content": "compare me"}], override={"provider": "fake", "model": "m2"})
         assert SEEN[-1][1]["model"] == "m2"

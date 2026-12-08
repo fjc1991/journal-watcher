@@ -1662,7 +1662,9 @@ function setCost(c, d) {            // the run's AI cost, naming the models that
 function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("activity", e => { if (window.Activity) Activity.event(JSON.parse(e.data)); });
+  es.addEventListener("jobmsg", e => dispatchEvent(new CustomEvent("jw-jobmsg", {detail: JSON.parse(e.data)})));      // an AI job's messages, for the page that follows it (jobs.js)
   es.addEventListener("hello", async () => {
+    dispatchEvent(new Event("jw-hello"));
     const st = await api("/api/state"); setBusy(st.busy, st.kind);
     if (st.busy) { CHECKS = {}; CHECKNOTE = ""; (st.checks || []).forEach(c => CHECKS[c.host] = c); paintChecks(); }   // (a reloaded or reconnected page shows what waits now, and nothing older)
     if (st.run && (!RUN || st.run.id === RUN.id)) { setRun(st.run); render(); }

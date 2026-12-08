@@ -7,6 +7,7 @@ import {errBox, notifyError, ico, S, $, $$, esc, fileUrl, clamp, debounce, toast
 import {frame, mdParts, chipList, callout, wire as wireOut} from "./output.js";
 import * as N from "./notes.js";
 import * as T from "./text.js";
+import * as Jobs from "./jobs.js";
 const MODK = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";      // the key the tooltips name: ⌘ on a Mac, Ctrl elsewhere
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.mjs";
@@ -721,26 +722,35 @@ async function sumEst() {
   if (S.file !== file || $("#sum-t", root).value !== tpl || !e || e.error || !e.model) return;      // (another paper or template since; no model chosen: Generate says so)
   el.textContent = e.saved ? "free: you have this answer saved" + (e.cost != null ? ` (⟳ asks again, ${usd(e.cost)})` : "") : usd(e.cost, "cost not known (this model has no price in Settings → AI)");
 }
+const SUMRUN = new Map(), SUMDONE = new Map();     // file -> the summary being written for it / written while another paper was open (shown when you come back)
 async function genSummary(fresh) {
-  const el = $("#sum-body", root), act = $("#sum-act", root), tpl = $("#sum-t", root).value, tplName = $("#sum-t", root).selectedOptions[0].textContent; let text = "", done = null;
-  const forFile = S.file; el._title = tplName;
-  el.dataset.file = "_generated"; el.innerHTML = `<span class="ask-status">Reading the whole paper…</span>`; act.classList.add("hide"); $("#sum-go", root).disabled = true;
+  const el = $("#sum-body", root), act = $("#sum-act", root), tpl = $("#sum-t", root).value, tplName = $("#sum-t", root).selectedOptions[0].textContent, file = S.file;
+  if (!file || SUMRUN.has(file)) return;
+  el._title = tplName; el.dataset.file = "_generated"; el.innerHTML = `<span class="ask-status">Reading the whole paper…</span>`; act.classList.add("hide"); $("#sum-go", root).disabled = true;
+  let id; try { id = await Jobs.start("/api/ai/summary", {file, template: tpl, fresh}); }
+  catch (e) { if (S.file === file) { el.innerHTML = errBox(e, {retry: 'data-sx="again"'}); $("#sum-go", root).disabled = false; } return; }
+  followSum(id, file, tplName);
+}
+async function followSum(id, file, tplName) {       // a summary job to its end, wherever you are by then (a job goes on when another paper is opened)
+  const here = () => S.file === file, el = $("#sum-body", root), run = {id, text: "", tplName}; let done = null;
+  SUMRUN.set(file, run); SUMDONE.delete(file);
+  if (here()) { el._title = tplName; el.dataset.file = "_generated"; $("#sum-act", root).classList.add("hide"); $("#sum-go", root).disabled = true; if (!el.innerHTML.trim() || !/ask-status/.test(el.innerHTML)) el.innerHTML = `<span class="ask-status">Reading the whole paper…</span>`; }
   try {
-    const r = await fetch("/api/ai/summary", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({file: S.file, template: tpl, fresh})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
-    for (;;) {
-      const {value, done: fin} = await rd.read(); if (fin) break; buf += dec.decode(value, {stream: true}); let i;
-      while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line);
-        if (S.file !== forFile) { rd.cancel().catch(() => {}); return; }       // (another paper was opened meanwhile: its tab is not written over)
-        if (m.type === "text") { text += m.delta; el.innerHTML = sumFrame(text, {live: true, key: "gen", title: tplName}); } else if (m.type === "error") throw new Error(m.error); else if (m.type === "done") done = m; }
-    }
-    el._gen = text; el._model = done ? done.model : ""; const cut = !!(done && done.cut_off);          // it stopped at the model’s length limit: shown, but never offered as the paper’s summary
-    el.innerHTML = sumFrame(text, {key: "gen", title: tplName, notices: cut ? callout("warn", `This summary was cut off at the model’s length limit; the end is missing, so it can’t be saved as this paper’s summary. <button class="rd-btn" data-sx="again">Generate again</button>`) : "", meta: [done && {t: done.provider + " · " + done.model}, done && (done.cached ? {t: "cached"} : done.cost != null ? {t: exactCost(done.cost)} : null), {t: "not saved yet", cls: "edited", title: "Use the buttons below to keep it"}]});
-    act.innerHTML = `<button class="rd-btn" data-sx="notes">→ Save to notes</button>${cut ? "" : `<button class="rd-btn" data-sx="replace">${S.meta.summary ? "Replace the saved summary" : "Save as this paper’s summary"}</button>`}<button class="rd-btn" data-sx="copy">Copy</button><button class="rd-btn" data-sx="again" title="Generate again, ignoring the stored answer">⟳</button>`;
-    act.classList.remove("hide"); $("#sum-saved", root).classList.toggle("hide", !S.meta.summary);
-  } catch (e) { if (S.file === forFile) el.innerHTML = errBox(e, {retry: 'data-sx="again"'}); }
-  finally { $("#sum-go", root).disabled = false; if (S.tab === "sum") sumEstFor(S.file === forFile); }            // (also when another paper was opened meanwhile: its Generate button works; the answer is saved now, so the line beside the button says so)
+    await Jobs.follow(id, m => {
+      if (m.type === "text") { run.text += m.delta; if (here()) { el.dataset.file = "_generated"; el.innerHTML = sumFrame(run.text, {live: true, key: "gen", title: tplName}); } }
+      else if (m.type === "error") throw new Error(m.error); else if (m.type === "done") done = m;
+    });
+    if (!here()) { SUMDONE.set(file, {text: run.text, done, tplName}); return; }
+    showSum(run.text, done, tplName);
+  } catch (e) { if (here()) el.innerHTML = errBox(e, {retry: 'data-sx="again"'}); }
+  finally { SUMRUN.delete(file); if (here()) $("#sum-go", root).disabled = false; if (S.tab === "sum") sumEstFor(here()); }       // (the answer is saved now, so the line beside the button says so)
+}
+function showSum(text, done, tplName) {
+  const el = $("#sum-body", root), act = $("#sum-act", root); el._title = tplName; el.dataset.file = "_generated";
+  el._gen = text; el._model = done ? done.model : ""; const cut = !!(done && done.cut_off);          // it stopped at the model’s length limit: shown, but never offered as the paper’s summary
+  el.innerHTML = sumFrame(text, {key: "gen", title: tplName, notices: cut ? callout("warn", `This summary was cut off at the model’s length limit; the end is missing, so it can’t be saved as this paper’s summary. <button class="rd-btn" data-sx="again">Generate again</button>`) : "", meta: [done && {t: done.provider + " · " + done.model}, done && (done.cached ? {t: "cached"} : done.cost != null ? {t: exactCost(done.cost)} : null), {t: "not saved yet", cls: "edited", title: "Use the buttons below to keep it"}]});
+  act.innerHTML = `<button class="rd-btn" data-sx="notes">→ Save to notes</button>${cut ? "" : `<button class="rd-btn" data-sx="replace">${S.meta.summary ? "Replace the saved summary" : "Save as this paper’s summary"}</button>`}<button class="rd-btn" data-sx="copy">Copy</button><button class="rd-btn" data-sx="again" title="Generate again, ignoring the stored answer">⟳</button>`;
+  act.classList.remove("hide"); $("#sum-saved", root).classList.toggle("hide", !S.meta.summary);
 }
 async function replaceSummary(text) {
   if (S.meta.summary && !confirm("Replace the saved summary of this paper with this one?\nThe old one is kept in state/summary_backups/.")) return;
@@ -755,6 +765,10 @@ async function loadSum(restored) {
   const el = $("#sum-body", root), path = S.meta.summary, book = !!(S.meta && S.meta.journal === "Books");
   if (SUM_FOR !== S.file) { SUM_FOR = S.file; delete el.dataset.file; el._gen = ""; el._title = ""; $("#sum-act", root).classList.add("hide"); $("#sum-go", root).disabled = false; }      // (a summary of the last paper may still be coming: it stops at its next line)      // (another paper: nothing of the last one stays)
   $("#sum-t", root).classList.toggle("hide", book); $("#sum-go", root).classList.toggle("hide", book); $("#sum-bk", root).classList.toggle("hide", !book); sumEstFor(!restored);
+  const file = S.file;
+  if (SUMRUN.has(file)) { $("#sum-go", root).disabled = true; if (el.dataset.file !== "_generated") { el.dataset.file = "_generated"; const r = SUMRUN.get(file); el.innerHTML = r.text ? sumFrame(r.text, {live: true, key: "gen", title: r.tplName}) : `<span class="ask-status">Reading the whole paper…</span>`; } return; }     // (still being written: its next words appear here)
+  if (SUMDONE.has(file)) { const d = SUMDONE.get(file); SUMDONE.delete(file); return showSum(d.text, d.done, d.tplName); }     // (written while another paper was open)
+  if (!book) Jobs.find(j => j.kind === "summary" && j.scope.file === file && !/^Chapter/.test(j.label)).then(js => { if (js.length && S.file === file && !SUMRUN.has(file)) followSum(js[js.length - 1].id, file, "Summary"); });
   if (book) { $("#sum-saved", root).classList.add("hide"); $("#sum-act", root).classList.add("hide"); if (await loadBookSum(el)) return; }
   if (!path) { delete el.dataset.file; el.innerHTML = book ? el.innerHTML : `<div class="rd-empty">No summary has been written for this paper yet.<br>Pick a template above and press Generate.</div>`; return; }
   if (el.dataset.file === path) return; el.dataset.file = path; el.textContent = "Loading…";

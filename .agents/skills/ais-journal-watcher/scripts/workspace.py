@@ -133,7 +133,7 @@ def sources(rows):
         if card:
             for kind, text, pg, quote in rw.notes_of(card):
                 lines.append({"kind": re.sub(r"\s*\(.*", "", kind).split(",")[0], "text": text, "page": pg, "quote": quote})
-        out.append({"file": r["file"], "cite": evd.short_cite(r), "title": r.get("title", ""), "takeaway": (r.get("state") or {}).get("takeaway", ""), "highlights": hls, "lines": lines})
+        out.append({"file": r["file"], "cite": evd.short_cite(r), "title": r.get("title", ""), "takeaway": (r.get("state") or {}).get("takeaway", ""), "highlights": hls, "lines": lines, "card": bool(r.get("card"))})
     return out
 
 
