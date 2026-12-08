@@ -1403,10 +1403,13 @@ pl.FEED_HOST_PAUSE = 0                                                          
             try:
                 page.click('.fvtabs [data-ft="matrix"]'); page.wait_for_selector('[data-mc="lab"]', timeout=30000)
                 check("the Matrix tab offers 'Make 1 card' for the paper whose card is missing", "Make 1 card" in page.inner_text('[data-mc="lab"]'), page.inner_text('[data-mc="lab"]'))
-                n_card_ = len([b for _, b in SEEN if b.get("messages") and str(b["messages"][0].get("content", "")).startswith("You build a structured")])
+                cjobs_ = lambda: sorted((j for j in api("/api/activity")["jobs"] if j["kind"] == "cards" and j["scope"].get("folder") == "lab"), key=lambda j: j["started"])
+                n_cj_ = len(cjobs_())                   # (the Evidence tab made this folder's cards once already)
                 page.click('[data-mc="lab"]'); page.wait_for_function("!document.querySelector('[data-mc=\"lab\"]')", timeout=60000); page.wait_for_selector("table.mx tbody tr", timeout=30000)
-                check("…one press makes it (one model call), and the Matrix is drawn again without the button", os.path.exists(cp_) and len([b for _, b in SEEN if b.get("messages") and str(b["messages"][0].get("content", "")).startswith("You build a structured")]) == n_card_ + 1
-                      and page.locator('[data-mc]').count() == 0 and page.locator("table.mx tbody tr").count() == 3)
+                cj_ = cjobs_()                          # (the card's answer may come from the saved answers: this paper was carded before, with the same request)
+                check("…one press makes it as one job in the background, and the Matrix is drawn again with it, without the button",
+                      os.path.exists(cp_) and len(cj_) == n_cj_ + 1 and cj_[-1]["status"] == "done" and page.locator('[data-mc]').count() == 0 and page.locator("table.mx tbody tr").count() == 3,
+                      "card %s · jobs %d→%s · buttons %d · rows %d" % (os.path.exists(cp_), n_cj_, [(j["status"], j["msg"]) for j in cj_], page.locator('[data-mc]').count(), page.locator("table.mx tbody tr").count()))
             finally:
                 os.replace(cp_ + ".keep", cp_)          # (the card the later checks were written for)
             page.click('.fvtabs [data-ft="matrix"]'); page.wait_for_selector("table.mx tbody tr", timeout=30000)
@@ -2666,7 +2669,7 @@ pl.FEED_HOST_PAUSE = 0                                                          
             page.fill("#ask-q", "How many firms are on the platform?"); page.click('#reader [data-k="send"]'); page.wait_for_selector(".ask-turn [data-t='regen']", timeout=30000); page.click("#aibtn"); page.wait_for_selector("#aitray:not(.hide) .at-job.done")
             check("a finished job stays in the list with what it cost and a way back to it", page.locator("#aitray .at-job.done").count() >= 1 and page.locator("#aitray .at-job.done [data-at=open]").count() >= 1 and "$" in page.inner_text("#aitray .at-job.done .at-c"))
             # like downloads: a second question while the first is still being written, and the page closed in the middle
-            page.keyboard.press("Escape"); page.mouse.click(5, 400)
+            page.keyboard.press("Escape")
             n_t0 = page.locator(".ask-turn").count()
             page.fill("#ask-q", "SLOW keep writing while I ask another"); page.click('#reader [data-k="send"]')
             page.wait_for_function("document.querySelectorAll('.ask-turn').length === %d" % (n_t0 + 1))
