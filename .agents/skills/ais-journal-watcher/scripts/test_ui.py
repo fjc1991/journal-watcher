@@ -2680,10 +2680,10 @@ pl.FEED_HOST_PAUSE = 0                                                          
             slow_ = [j for j in api("/api/activity")["jobs"] if j["kind"] == "ask" and "SLOW keep" in j["label"] and not j["ended"]]
             check("a second question is answered while the first is still being written: nothing waits for another answer",
                   len(slow_) == 1 and page.locator(".ask-turn").count() == n_t0 + 2 and "How many firms" in page.inner_text(".ask-turn >> nth=-1") and "SLOW keep" in page.inner_text(".ask-turn >> nth=-2"), str(slow_)[:300])
-            sid_ = slow_[0]["id"] if slow_ else ""; ch0_ = slow_[0]["chars"] if slow_ else 0
+            sid_ = slow_[0]["id"] if slow_ else ""; seq0_ = slow_[0]["seq"] if slow_ else 0        # (seq: how many messages the job has written; an Ask job counts no "chars")
             page.goto("about:blank"); time.sleep(1.5)
             j_ = next((j for j in api("/api/activity")["jobs"] if j["id"] == sid_), {})
-            check("closing the page does not stop the answer: the server goes on writing it", j_ and not j_["ended"] and not j_["cancelling"] and j_["chars"] > ch0_, str(j_)[:300])
+            check("closing the page does not stop the answer: the server goes on writing it", j_ and not j_["ended"] and not j_["cancelling"] and j_["seq"] > seq0_ + 3, "%s · seq %d→%s" % (str(j_)[:300], seq0_, j_.get("seq")))
             page.goto(base + "/#/library"); page.wait_for_selector("#lf-q"); page.click("#lf-list"); page.wait_for_selector("#lib-results .librow")
             page.locator('#lib-results .librow:has-text("Chatbots and Customer Trust") [data-read]').click(); page.wait_for_selector(".rd-band .textLayer span", timeout=30000)
             page.click('.rd-tabs button[data-tab="ask"]')
